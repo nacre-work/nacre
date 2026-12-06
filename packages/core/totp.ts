@@ -28,6 +28,8 @@
  */
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 
+import { trimTrailing } from './text/trim.js'
+
 /** RFC 6238's default and what every authenticator assumes. */
 export const TOTP_PERIOD_SECONDS = 30
 /** Six, for the same reason: it is what the apps show. */
@@ -66,7 +68,7 @@ export function base32Decode(text: string): Buffer {
   // carries information. Whitespace goes first: with the order reversed, a
   // value ending in `== ` keeps its padding, because it is no longer at the
   // end — which a test caught on the first run.
-  const clean = text.replace(/\s+/gu, '').replace(/=+$/u, '').toUpperCase()
+  const clean = trimTrailing(text.replace(/\s+/gu, ''), '=').toUpperCase()
   let bits = 0
   let value = 0
   const out: number[] = []

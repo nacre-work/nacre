@@ -27,6 +27,7 @@ import {
   installGuards,
   onListenError,
   packageVersion,
+  trimTrailing,
 } from '@nacre.work/core'
 
 import {
@@ -359,7 +360,7 @@ async function main(): Promise<void> {
       // argument was right; what it described changed.
       authorizationServer:
         config.oauthAuthorizationServer === ''
-          ? config.canonicalUrl.replace(/\/+$/, '')
+          ? trimTrailing(config.canonicalUrl, '/')
           : config.oauthAuthorizationServer,
     }),
     // Where a client connects, said by the server so the console does not have
@@ -368,7 +369,7 @@ async function main(): Promise<void> {
     // published somewhere else is `NACRE_MCP_CANONICAL_URL`, which is the same
     // value its discovery document is built from.
     endpoints: (() => {
-      const origin = (url: string): string => url.replace(/\/+$/, '')
+      const origin = (url: string): string => trimTrailing(url, '/')
       const version = packageVersion()
       return {
         api: `${origin(config.canonicalUrl)}/v1`,
@@ -513,7 +514,7 @@ async function main(): Promise<void> {
      * points there and this flow is simply not the one clients take.
      */
     oauth: {
-      issuer: config.canonicalUrl.replace(/\/+$/, ''),
+      issuer: trimTrailing(config.canonicalUrl, '/'),
       // The admin UI's consent screen. Same origin as the API in every
       // deployment that puts an ingress in front; the Compose stack publishes
       // the admin bundle separately, which is why this is a variable and not a

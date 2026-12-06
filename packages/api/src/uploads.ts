@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 
-import { BINARY_FORMATS, type Redis } from '@nacre.work/core'
+import { BINARY_FORMATS, trimTrailing, type Redis } from '@nacre.work/core'
 
 import type { AuthContext } from './auth.js'
 
@@ -136,7 +136,7 @@ export function uploadDescriptor(
   baseUrl: string,
   maxBytes: number,
 ): UploadDescriptor {
-  const url = `${baseUrl.replace(/\/+$/, '')}/v1/uploads/${ticket}`
+  const url = `${trimTrailing(baseUrl, '/')}/v1/uploads/${ticket}`
   return {
     ticket,
     url,

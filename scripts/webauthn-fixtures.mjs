@@ -49,7 +49,7 @@ for (const [name, alg] of [['es256', -7], ['rs256', -257]]) {
     options: { protocol: 'ctap2', transport: 'usb', hasResidentKey: false, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
   })
   const made = await page.evaluate(async (alg) => {
-    const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
+    const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/={1,2}$/,'')
     const challenge = crypto.getRandomValues(new Uint8Array(32))
     const cred = await navigator.credentials.create({ publicKey: {
       challenge, rp: { name: 'Nacre', id: 'localhost' },
@@ -63,7 +63,7 @@ for (const [name, alg] of [['es256', -7], ['rs256', -257]]) {
       clientDataJSON: b64(cred.response.clientDataJSON) }
   }, alg)
   const got = await page.evaluate(async (credId) => {
-    const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
+    const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/={1,2}$/,'')
     const un64 = (s) => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c => c.charCodeAt(0))
     const challenge = crypto.getRandomValues(new Uint8Array(32))
     const a = await navigator.credentials.get({ publicKey: {

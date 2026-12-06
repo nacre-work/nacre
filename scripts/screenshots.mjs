@@ -69,6 +69,7 @@ import { extname, join, resolve } from 'node:path'
  * than two across a boundary no check can see both sides of — see that file's
  * header.
  */
+import { bundleFile } from './bundle-file.mjs'
 import { RULES } from './layout-rules.mjs'
 
 const specifier = process.env.NACRE_PLAYWRIGHT ?? 'playwright'
@@ -792,11 +793,10 @@ const FIXTURES = {
 }
 
 const server = createServer((req, res) => {
-  const path = (req.url ?? '/').split('?')[0]
-  const file = join(BUNDLE, path === '/' ? 'index.html' : path)
+  const file = bundleFile(BUNDLE, req.url)
   const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
     '.svg': 'image/svg+xml', '.map': 'application/json', '.woff2': 'font/woff2' }
-  if (!existsSync(file)) {
+  if (file === undefined) {
     res.writeHead(404, { 'content-type': 'text/plain' })
     res.end('not found')
     return

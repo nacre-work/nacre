@@ -54,7 +54,7 @@ const say = (message) => process.stderr.write(`${message}\n`)
  * not happen looks exactly like one that had nothing to do.
  */
 async function versionsOf(name) {
-  const url = `${REGISTRY}/${name.replace('/', '%2f')}`
+  const url = `${REGISTRY}/${encodeURIComponent(name)}`
   let last
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     try {

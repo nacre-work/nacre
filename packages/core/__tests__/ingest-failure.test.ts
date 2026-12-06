@@ -154,4 +154,20 @@ describe('withoutHosts', () => {
       'could not extract text from [host]',
     )
   })
+
+  // Every rule here can start at a word boundary and scan to the end of a dotted
+  // run, which is quadratic: 40,000 characters of `a.` took five seconds. A
+  // stored failure is cut to 500 characters before it is written, so the bound
+  // the function applies first changes nothing a row ever shows.
+  it('stays linear on input far longer than anything stored', () => {
+    const started = performance.now()
+    for (const hostile of ['a'.repeat(100_000), `${'a.'.repeat(50_000)}!`, `${'a.'.repeat(50_000)}:1`]) {
+      withoutHosts(hostile)
+    }
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
+  it('redacts a URL whose scheme is long, within the bound a scheme is given', () => {
+    expect(withoutHosts('failed at git+ssh://repo.internal/x')).toBe('failed at [endpoint]')
+  })
 })

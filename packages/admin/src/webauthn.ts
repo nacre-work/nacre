@@ -37,7 +37,7 @@ const un64 = (s: string): Uint8Array<ArrayBuffer> => {
 const b64 = (buffer: ArrayBuffer): string => {
   let binary = ''
   for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte)
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/={1,2}$/, '')
 }
 
 /** The same allocation, for a string the specification wants as bytes. */

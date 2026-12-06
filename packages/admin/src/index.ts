@@ -1,3 +1,5 @@
+import { trimTrailing } from '@nacre.work/sdk'
+
 import {
   client,
   explain,
@@ -458,7 +460,7 @@ function signInView(): void {
     const recoveryLink = h('p', { class: 'hint under-action' })
     const askWhetherRecoveryExists = (): void => {
       clear(recoveryLink)
-      void signInMethods(base.value.trim().replace(/\/+$/, '')).then((methods) => {
+      void signInMethods(trimTrailing(base.value.trim(), '/')).then((methods) => {
         if (!methods.passwordReset) return
         clear(recoveryLink)
         recoveryLink.append(
@@ -466,7 +468,7 @@ function signInView(): void {
             href: '#',
             onclick: (event: Event) => {
               event.preventDefault()
-              forgotten(email.value.trim(), base.value.trim().replace(/\/+$/, ''), say)
+              forgotten(email.value.trim(), trimTrailing(base.value.trim(), '/'), say)
             },
           }, 'Forgotten your password?'),
         )
@@ -737,7 +739,7 @@ function signInView(): void {
           email: email.value.trim(),
           password: password.value,
           organization: organization.value.trim(),
-          baseUrl: base.value.trim().replace(/\/+$/, ''),
+          baseUrl: trimTrailing(base.value.trim(), '/'),
         })
         // One refusal with one message, deliberately. The server does not say
         // which of five things was wrong and neither does this.
@@ -794,7 +796,7 @@ function signInView(): void {
     return h('form', { onsubmit: async (e: Event) => {
       e.preventDefault()
       say('Checking…')
-      signInWithToken(token.value.trim(), base.value.trim().replace(/\/+$/, ''))
+      signInWithToken(token.value.trim(), trimTrailing(base.value.trim(), '/'))
       try {
         // A real call, not a health check. Health needs no token, so it would
         // accept a wrong one and fail on the first screen instead.

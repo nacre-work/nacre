@@ -23,8 +23,10 @@
 import { Buffer } from 'node:buffer'
 import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+
+import { bundleFile } from './bundle-file.mjs'
 
 const specifier = process.env.NACRE_PLAYWRIGHT ?? 'playwright'
 const { chromium } = await import(specifier).catch((error) => {
@@ -121,9 +123,8 @@ const server = createServer((req, res) => {
     api.emit('request', req, res)
     return
   }
-  const path = req.url.split('?')[0]
-  const file = join(BUNDLE, path === '/' ? 'index.html' : path)
-  if (!existsSync(file) || !file.startsWith(BUNDLE)) {
+  const file = bundleFile(BUNDLE, req.url)
+  if (file === undefined) {
     res.writeHead(200, { 'content-type': 'text/html' })
     res.end(readFileSync(join(BUNDLE, 'index.html')))
     return

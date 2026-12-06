@@ -286,6 +286,18 @@ matching covers the whole corpus rather than the recent end of it.
 Each section says what the version asked of an operator. A release that asked
 nothing says so.
 
+### 0.41.5 — asks nothing of an operator
+
+Fixes from code scanning, no migration and no new variable. Nineteen places
+stripped trailing slashes with `/\/+$/`, which is quadratic in a long run of
+the character — one of them on the RFC 8707 resource indicator a consent
+carries, which any signed-in member can send — and the email rule, the IPv6 dotted
+quad, `withoutHosts`'s rules and the console link a proposal names had the
+same shape. All are linear now, and
+`lint:trailing-strip` refuses the idiom. Every answer is unchanged: the email
+rule is held case for case against the expression it replaced. The SDK exports
+`trimTrailing` beside the client. Nothing to configure: pull the images.
+
 ### 0.41.4 — asks nothing of an operator
 
 A routine dependency sweep, no migration and no new variable. `jose` moves to

@@ -1,4 +1,5 @@
 import { NacreError, NacreTransportError, type Problem } from './errors.js'
+import { trimTrailing } from './trim.js'
 import type {
   AuditPage,
   CeilingValue,
@@ -206,7 +207,7 @@ export class NacreClient {
 
     // Trailing slashes are stripped so `${base}/v1/...` cannot become `//v1`,
     // which some proxies redirect and some reject.
-    this.#base = options.baseUrl.replace(/\/+$/, '')
+    this.#base = trimTrailing(options.baseUrl, '/')
     this.#token = options.token
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     this.#retries = Math.max(1, options.retries ?? DEFAULT_RETRIES)

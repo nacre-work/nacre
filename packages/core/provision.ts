@@ -63,7 +63,17 @@ import type { VectorStore } from './vector/search.js'
  * can see it rather than becoming a user nobody can sign in as.
  */
 export function looksLikeEmail(value: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+  // The same rule `/^[^\s@]+@[^\s@]+\.[^\s@]+$/` stated, written out because
+  // that expression backtracks quadratically: its two groups after the `@` can
+  // both take a dot, so a long run of dots ending in a space tries every split
+  // between them. `POST /v1/users` and the administrative MCP's `create_person`
+  // hand it a caller's string; 50,000 characters took five and a half seconds.
+  if (/\s/.test(value)) return false
+  const at = value.indexOf('@')
+  if (at < 1 || value.includes('@', at + 1)) return false
+  const domain = value.slice(at + 1)
+  const dot = domain.indexOf('.', 1)
+  return dot !== -1 && dot < domain.length - 1
 }
 
 export function organizationSlugError(slug: string): string | undefined {

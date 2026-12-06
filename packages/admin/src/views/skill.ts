@@ -548,7 +548,7 @@ export function layerSkillDialog(layer: Pick<Layer, 'id' | 'slug' | 'name'>, onC
  * docs/skills.md says a layer's skill is for.
  */
 export function layerTemplate(layer: Pick<Layer, 'slug' | 'name'>): SkillFiles {
-  const name = layer.slug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'layer'
+  const name = layer.slug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'layer'
   return {
     'SKILL.md': [
       '---',

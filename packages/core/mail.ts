@@ -63,6 +63,7 @@
 import { createTransport, type Transporter } from 'nodemailer'
 
 import { logger } from './logging.js'
+import { trimTrailing } from './text/trim.js'
 
 /**
  * The brand palette, by the token each value comes from.
@@ -361,7 +362,7 @@ export interface MailConfig {
  * same reason `NACRE_CANONICAL_URL` exists for the OAuth documents.
  */
 export const consoleUrl = (base: string, hash: string): string =>
-  `${base.replace(/\/+$/u, '')}/${hash.startsWith('#') ? hash : `#${hash}`}`
+  `${trimTrailing(base, '/')}/${hash.startsWith('#') ? hash : `#${hash}`}`
 
 class SmtpMailer implements Mailer {
   private readonly transport: Transporter

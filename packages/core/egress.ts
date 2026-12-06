@@ -180,7 +180,12 @@ function ipv6Words(address: string): number[] | undefined {
   let text = address.toLowerCase()
   // A trailing dotted quad is the last two words; rewritten as hex so there is
   // one grammar below.
-  const dotted = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text)
+  // The lookbehind starts a match only where a run of digits starts, which is
+  // where the leftmost match was always going to start: without it the engine
+  // tries every position inside a run, each failing at `$`, quadratically.
+  // `isIP` has already bounded what reaches here to an address's length, so it
+  // is not reachable as a denial of service; it is written so it cannot become one.
+  const dotted = /(?<!\d)(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text)
   if (dotted !== null) {
     const octets = dotted.slice(1).map(Number)
     if (octets.some((n) => n > 255)) return undefined

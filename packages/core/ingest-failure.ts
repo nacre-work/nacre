@@ -122,6 +122,9 @@ export function classifyIngestFailure(raw: string): IngestFailure {
   return { reason, message }
 }
 
+/** Longer than anything stored, which `slice(0, 500)` bounds where it is written. */
+const MAX_REDACTED = 4096
+
 /**
  * Whatever is safe to repeat from a stored failure.
  *
@@ -163,10 +166,19 @@ export function classifyIngestFailure(raw: string): IngestFailure {
  */
 export function withoutHosts(raw: string): string {
   return (
+    // Bounded first. Every rule below can start at any word boundary and scan to
+    // the end of a dotted run, which is quadratic in that run: 40,000 characters
+    // of `a.` took five seconds. Every stored failure is cut to 500 characters
+    // before it is written, so the bound changes no answer this function gives
+    // for a row; it is what stops a caller who hands it something longer.
     raw
+      .slice(0, MAX_REDACTED)
       // A URL, whatever the scheme. Everything after `://` goes, which is what
-      // takes the userinfo with it: `postgres://user:hunter2@db:5432/x`.
-      .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"']+/gi, '[endpoint]')
+      // takes the userinfo with it: `postgres://user:hunter2@db:5432/x`. The
+      // scheme is bounded at 32 characters — RFC 3986 sets no limit, and none
+      // in use comes near — because unbounded it tried every position of a long
+      // run of letters as a scheme's start.
+      .replace(/[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"']+/gi, '[endpoint]')
       // IPv6 in brackets, with or without a port: `[fd00:ec2::23]:8080`.
       .replace(/\[[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,}\](?::\d{1,5})?/gi, '[host]')
       // Bare IPv6. Three colons at least, so a clock (`12:30:45`) is not one
