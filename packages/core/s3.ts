@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'node:crypto'
 
 import { logger } from './logging.js'
+import { trimTrailing } from './text/trim.js'
 
 /**
  * Object storage, signed by hand.
@@ -328,7 +329,7 @@ export class S3 {
   readonly #clock: () => number
 
   constructor(options: S3Options) {
-    this.#options = { ...options, endpoint: options.endpoint.replace(/\/+$/, '') }
+    this.#options = { ...options, endpoint: trimTrailing(options.endpoint, '/') }
     this.#retries = { ...DEFAULT_RETRIES, ...options.retries }
     // Logged from here rather than wired at each construction site. The client
     // is built in three entry points — the API, the worker and the MCP

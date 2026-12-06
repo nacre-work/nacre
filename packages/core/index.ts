@@ -244,6 +244,7 @@ export {
   TOKEN_RESERVE,
   tokenBudget,
 } from './text/tokens.js'
+export { trimTrailing } from './text/trim.js'
 export { Counter, Gauge, Histogram, Registry, createMetrics } from './metrics.js'
 export type { Labels, Metrics } from './metrics.js'
 export { collectDatabaseGauges } from './observability.js'

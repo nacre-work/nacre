@@ -33,6 +33,8 @@ import { createServer } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 
+import { bundleFile } from './bundle-file.mjs'
+
 /* global sessionStorage, document */
 
 const specifier = process.env.NACRE_PLAYWRIGHT ?? 'playwright'
@@ -170,10 +172,10 @@ const server = createServer((req, res) => {
     res.end(served)
     return
   }
-  const file = join(BUNDLE, path === '/' ? 'index.html' : path)
+  const file = bundleFile(BUNDLE, req.url)
   const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
     '.svg': 'image/svg+xml', '.map': 'application/json', '.woff2': 'font/woff2' }
-  if (!existsSync(file)) {
+  if (file === undefined) {
     res.writeHead(404, { 'content-type': 'text/plain' })
     res.end('not found')
     return

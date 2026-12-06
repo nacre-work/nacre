@@ -26,6 +26,8 @@
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 
+import { trimTrailing } from './text/trim.js'
+
 /** RFC 8414. The document a client reads to find the two endpoints. */
 export const AUTHORIZATION_SERVER_PATH = '/.well-known/oauth-authorization-server'
 
@@ -53,7 +55,7 @@ export const REGISTER_PATH = '/oauth/register'
  */
 export function consentRedirect(consentUrl: string, request: URLSearchParams): string {
   const at = new URL(consentUrl)
-  const route = at.hash.replace(/^#/, '').replace(/\?+$/, '')
+  const route = trimTrailing(at.hash.replace(/^#/, ''), '?')
   at.hash = route === '' ? request.toString() : `${route}?${request.toString()}`
   return at.toString()
 }
@@ -85,7 +87,7 @@ export function authorizationServerMetadata(
   issuer: string,
   options: { readonly clientIdMetadataDocuments?: boolean } = {},
 ): AuthorizationServerMetadata {
-  const at = issuer.replace(/\/+$/, '')
+  const at = trimTrailing(issuer, '/')
   return {
     issuer: at,
     authorization_endpoint: `${at}${AUTHORIZE_PATH}`,

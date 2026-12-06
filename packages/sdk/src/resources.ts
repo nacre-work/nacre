@@ -9,12 +9,14 @@
  * never the authority: an approval the console drew wrongly is refused by the
  * server, which reads the indicator itself.
  */
+import { trimTrailing } from './trim.js'
+
 export const ADMINISTRATIVE_PATH = '/mcp/admin'
 
 export function isAdministrativeResource(resource: string | undefined): boolean {
   if (resource === undefined) return false
   try {
-    return new URL(resource).pathname.replace(/\/+$/, '') === ADMINISTRATIVE_PATH
+    return trimTrailing(new URL(resource).pathname, '/') === ADMINISTRATIVE_PATH
   } catch {
     return false
   }

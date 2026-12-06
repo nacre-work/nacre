@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 
 import { DEFAULT_EMBED_BATCH } from './endpoint.js'
 import type { MailConfig } from './mail.js'
+import { trimTrailing } from './text/trim.js'
 import { DEFAULT_EMBED_MAX_TOKENS } from './text/tokens.js'
 
 export interface Config {
@@ -1170,7 +1171,7 @@ export function loadConfig(env: Env = process.env): Config {
     mcpCanonicalUrlPinned: r.url('NACRE_MCP_CANONICAL_URL', { required: false }) !== '',
     consentUrl:
       r.url('NACRE_OAUTH_CONSENT_URL', { required: false }) ||
-      `${r.url('NACRE_CANONICAL_URL').replace(/\/+$/, '')}/#/consent`,
+      `${trimTrailing(r.url('NACRE_CANONICAL_URL'), '/')}/#/consent`,
     embedAllowedHosts: r.originList('NACRE_EMBED_ALLOWED_HOSTS'),
     embedTenantProviders: r.boolean('NACRE_EMBED_TENANT_PROVIDERS', true),
     oauthCimd: r.boolean('NACRE_OAUTH_CIMD', true),

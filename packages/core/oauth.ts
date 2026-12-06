@@ -32,6 +32,8 @@
  * its own provider; the field then names that and nothing here is consulted.
  */
 
+import { trimTrailing } from './text/trim.js'
+
 export interface ProtectedResourceMetadata {
   readonly resource: string
   readonly authorization_servers?: readonly string[]
@@ -64,10 +66,10 @@ export function protectedResourceMetadata(input: {
     // Without a trailing slash, because this is the audience value a token is
     // bound to and `https://api.example.com` and `https://api.example.com/` are
     // different strings to every audience check ever written.
-    resource: input.canonicalUrl.replace(/\/+$/, ''),
+    resource: trimTrailing(input.canonicalUrl, '/'),
     ...(input.authorizationServer === undefined
       ? {}
-      : { authorization_servers: [input.authorizationServer.replace(/\/+$/, '')] }),
+      : { authorization_servers: [trimTrailing(input.authorizationServer, '/')] }),
     // Header only. A bearer token in a query string ends up in access logs,
     // proxy logs and browser history, and RFC 6750 has deprecated that form for
     // long enough that offering it is a liability rather than a courtesy.
@@ -126,7 +128,7 @@ export const adminAudience = (audience: string): string => `${audience}/admin`
 export function namesAdminResource(resource: string | undefined): boolean {
   if (resource === undefined) return false
   try {
-    return new URL(resource).pathname.replace(/\/+$/, '') === ADMIN_MCP_PATH
+    return trimTrailing(new URL(resource).pathname, '/') === ADMIN_MCP_PATH
   } catch {
     return false
   }

@@ -16,6 +16,7 @@ import {
   Redis,
   RedisCache,
   Registry,
+  trimTrailing,
 } from '@nacre.work/core'
 import { limitPoliciesFrom, RateLimiter, RedisUploadTickets } from '@nacre.work/api'
 
@@ -177,7 +178,7 @@ async function main(): Promise<void> {
       // where sign-in does.
       authorizationServer:
         config.oauthAuthorizationServer === ''
-          ? config.canonicalUrl.replace(/\/+$/, '')
+          ? trimTrailing(config.canonicalUrl, '/')
           : config.oauthAuthorizationServer,
     }),
     // Unpinned, the identifier follows the request. The Compose default named
@@ -191,7 +192,7 @@ async function main(): Promise<void> {
               canonicalUrl: origin,
               authorizationServer:
                 config.oauthAuthorizationServer === ''
-                  ? config.canonicalUrl.replace(/\/+$/, '')
+                  ? trimTrailing(config.canonicalUrl, '/')
                   : config.oauthAuthorizationServer,
             }),
         }),

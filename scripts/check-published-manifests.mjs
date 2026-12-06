@@ -39,7 +39,7 @@ let checked = 0
 for (const { name } of packages) {
   let document
   try {
-    const response = await fetch(`${REGISTRY}/${name.replace('/', '%2F')}`, {
+    const response = await fetch(`${REGISTRY}/${encodeURIComponent(name)}`, {
       headers: { accept: 'application/json' },
     })
     // Never published is a real answer and not a problem — a package added in

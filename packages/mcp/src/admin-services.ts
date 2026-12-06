@@ -854,7 +854,7 @@ export function adminTools(deps: AdminDeps): AdminRunner {
           ? [{ tool: 'issue_grant', label: 'Give access', document: 'none', fixed: { workspace: args.workspace } }]
           : [],
   }
-  const proposalWord = (deps.consoleUrl === undefined ? 'the console' : `${deps.consoleUrl.replace(/#.*$/, '')}#/proposals`)
+  const proposalWord = (deps.consoleUrl === undefined ? 'the console' : `${deps.consoleUrl.split('#', 1)[0]}#/proposals`)
 
   /**
    * A write: propose, store, record, and answer with what would happen.
