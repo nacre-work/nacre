@@ -1,6 +1,6 @@
 {
   "name": "@nacre.work/core",
-  "version": "0.41.6",
+  "version": "0.41.7",
   "description": "Nacre core: data model, permission resolver, and shared types",
   "repository": {
     "type": "git",
@@ -32,15 +32,15 @@
   ],
   "dependencies": {
     "@qdrant/js-client-rest": "^1.20.0",
-    "nodemailer": "^10.6.2",
+    "nodemailer": "^10.6.5",
     "pg": "^8.23.1",
-    "undici": "^8.14.0"
+    "undici": "^8.14.1"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/client": "2.5.0",
     "@types/node": "^26.6.11",
     "@types/nodemailer": "^8.0.2",
-    "jose": "^6.2.18"
+    "jose": "^6.3.1"
   },
   "keywords": [
     "nacre",

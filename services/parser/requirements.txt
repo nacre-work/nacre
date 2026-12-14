@@ -40,7 +40,7 @@
 # which is what keeps the `airgapped` profile honest. Wheels are published for
 # manylinux x86_64 and aarch64, so both architectures this project ships install
 # a binary rather than compiling one.
-pdf-inspector==1.27.1
+pdf-inspector==1.27.2
 #
 # ## The second one, and why it is not the only one
 #

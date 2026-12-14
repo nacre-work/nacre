@@ -3859,9 +3859,14 @@ the pull request when it lands — runs the checks there, and closes it with a l
 naming the pull request that carried it. Every repository, not this one alone:
 the same Docker Hub login is in `nacre-enterprise`'s workflows too.
 
-Dependencies move to their newest release **at least two weeks old**
-(`pnpm update --latest --config.minimum-release-age=20160`), because a release
-a few days old is the window a hijacked package is live in. A peer the tooling
+Dependencies move to their newest release **at least five days old**
+(`pnpm update --latest --config.minimum-release-age=7200`), because a release
+a day or two old is the window a hijacked package is live in — those are found
+and pulled within days. It was two weeks until 2026-12-14, and that held fixes
+for advisories behind it for longer than the window it guarded. `--latest`
+applies the floor to this project's own packages too, so it offers a range
+*below* a core published in the last five days; keep that range where it is. It also offers TypeScript 7, which
+`typescript-eslint` does not admit yet, so TypeScript stays on 6. A peer the tooling
 needs is declared rather than left to auto-install: pnpm held vitest's vite at a
 vulnerable 8.2.0 through both an update and an override until it was named.
 
