@@ -1,6 +1,6 @@
 {
   "name": "@nacre.work/mcp",
-  "version": "0.41.5",
+  "version": "0.41.6",
   "description": "Nacre MCP server: Streamable HTTP and STDIO",
   "mcpName": "work.nacre/nacre",
   "repository": {
@@ -43,7 +43,7 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.4.0",
-    "@types/node": "^26.6.5",
+    "@types/node": "^26.6.11",
     "esbuild": "^0.28.2"
   },
   "keywords": [

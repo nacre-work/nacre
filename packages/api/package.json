@@ -1,6 +1,6 @@
 {
   "name": "@nacre.work/api",
-  "version": "0.41.5",
+  "version": "0.41.6",
   "description": "Nacre REST API and authorization service",
   "repository": {
     "type": "git",
@@ -32,11 +32,11 @@
   ],
   "dependencies": {
     "@nacre.work/core": "workspace:*",
-    "jose": "^6.2.14",
+    "jose": "^6.2.18",
     "pg": "^8.23.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1"
   },
   "keywords": [

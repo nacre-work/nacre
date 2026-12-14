@@ -286,6 +286,18 @@ matching covers the whole corpus rather than the recent end of it.
 Each section says what the version asked of an operator. A release that asked
 nothing says so.
 
+### 0.41.6 — asks nothing of an operator
+
+A routine dependency sweep, no migration and no new variable. `jose` moves to
+`6.2.18` (api, core), `nodemailer` to `10.6.2` and `undici` to `8.14` (core),
+and the parser's two extractors to `pdf-inspector` `1.27.1` and
+`firecrawl-anydoc` `0.2.5` — each the newest release at least two weeks old,
+and the parser's suite run against both. The development chain's `cross-spawn`
+moves past its three advisories. `@modelcontextprotocol/server` and `client`
+stay at `2.4.0`, their newer release being younger than that, and TypeScript
+stays on 6, since `typescript-eslint` does not yet admit 7. Nothing to
+configure: pull the images.
+
 ### 0.41.5 — asks nothing of an operator
 
 Fixes from code scanning, no migration and no new variable. Nineteen places
