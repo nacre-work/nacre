@@ -286,6 +286,16 @@ matching covers the whole corpus rather than the recent end of it.
 Each section says what the version asked of an operator. A release that asked
 nothing says so.
 
+### 0.41.7 — asks nothing of an operator
+
+The dependency floor is five days now rather than two weeks, and this is what
+the shorter one admits. The MCP server moves to `@modelcontextprotocol/server`
+`2.5.0` (and the client to match), `jose` to `6.3.1`, `nodemailer` to `10.6.5`,
+`undici` to `8.14.1`, and the parser to `pdf-inspector` `1.27.2` — the
+parser's suite run against it. The development chain's `minimatch` moves past
+GHSA-3924-r96c-gp9w. No migration, no new variable. Nothing to configure: pull
+the images.
+
 ### 0.41.6 — asks nothing of an operator
 
 A routine dependency sweep, no migration and no new variable. `jose` moves to
