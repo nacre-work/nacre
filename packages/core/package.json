@@ -32,13 +32,13 @@
   ],
   "dependencies": {
     "@qdrant/js-client-rest": "^1.20.0",
-    "nodemailer": "^10.6.5",
+    "nodemailer": "^10.6.8",
     "pg": "^8.23.1",
     "undici": "^8.14.1"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.5.0",
-    "@types/node": "^26.6.11",
+    "@modelcontextprotocol/client": "2.6.0",
+    "@types/node": "^26.6.12",
     "@types/nodemailer": "^8.0.2",
     "jose": "^6.3.1"
   },
