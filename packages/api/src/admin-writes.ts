@@ -111,6 +111,15 @@ const typeWord = (type: string): string =>
  */
 export const SKILL_REVIEW_CHARS = 40_000
 
+/** Removing a restriction widens access, which the sentence above it denies. */
+export function liftedDenies(denies: number): string {
+  if (denies === 0) return ''
+  return (
+    ` It also lifts ${String(denies)} deny restriction${denies === 1 ? '' : 's'}: ` +
+    'access WIDENS for whoever was held back only by it.'
+  )
+}
+
 /**
  * A skill's files as proposal details: `SKILL.md` first, then the rest by path,
  * each whole. `undefined` when the whole would not fit `SKILL_REVIEW_CHARS`.
@@ -351,11 +360,12 @@ export function coreAdminWrites(ports: AdminWritePorts): readonly McpWriteTool[]
         const counts = await names.counts(a, { group: group.id })
         const name = (await names.names(a, [group.id])).get(group.id) ?? group.id
         return proposal(
-          `Delete the group ${name}. Its ${String(counts.members)} member${counts.members === 1 ? '' : 's'} stay; its ${String(counts.grants)} grant${counts.grants === 1 ? '' : 's'} go with it, and whoever reached something only through it stops reaching it.`,
+          `Delete the group ${name}. Its ${String(counts.members)} member${counts.members === 1 ? '' : 's'} stay; its ${String(counts.grants)} grant${counts.grants === 1 ? '' : 's'} go with it, and whoever reached something only through it stops reaching it.${liftedDenies(counts.denies)}`,
           [
             { label: 'group', value: name },
             { label: 'members', value: String(counts.members) },
             { label: 'grants removed', value: String(counts.grants) },
+            ...(counts.denies === 0 ? [] : [{ label: 'denies lifted', value: String(counts.denies) }]),
           ],
           { group_id: group.id },
         )
@@ -428,11 +438,13 @@ export function coreAdminWrites(ports: AdminWritePorts): readonly McpWriteTool[]
         const group = await names.principal(a, { group: args.group }, ['group'])
         const member = await names.principal(a, { person: args.person, group: args.member_group }, ['person', 'group'])
         const named = await names.names(a, [group.id, member.id])
+        const { denies } = await names.counts(a, { group: group.id })
         return proposal(
-          `Remove the ${typeWord(member.type)} ${named.get(member.id) ?? member.id} from the group ${named.get(group.id) ?? group.id}. Whatever they reached only through it stops at once.`,
+          `Remove the ${typeWord(member.type)} ${named.get(member.id) ?? member.id} from the group ${named.get(group.id) ?? group.id}. Whatever they reached only through it stops at once.${liftedDenies(denies)}`,
           [
             { label: 'group', value: named.get(group.id) ?? group.id },
             { label: typeWord(member.type), value: named.get(member.id) ?? member.id },
+            ...(denies === 0 ? [] : [{ label: 'denies lifted', value: String(denies) }]),
           ],
           { group_id: group.id, member_type: member.type, member_id: member.id },
         )
