@@ -58,12 +58,12 @@ The two jobs that publish name the `release` environment, and the workflow runs
 from `main` only. The second line can be edited on a branch, so the control is
 configuration outside this repository, done once by an administrator:
 
-1. **Settings → Environments → `release`**: deployment branches limited to
+- **Settings → Environments → `release`**: deployment branches limited to
    `main`. GitHub creates a missing environment with no restriction, so until
    this is set the environment holds nothing back.
-2. **npmjs.com**, for every published package: set the trusted publisher's
+- **npmjs.com**, for every published package: set the trusted publisher's
    environment to `release`. A workflow run outside it is then refused by npm.
-3. **Docker Hub**: put a push-capable `DOCKER_PAT` in the `release`
+- **Docker Hub**: put a push-capable `DOCKER_PAT` in the `release`
    environment's secrets, and make the organization-wide one read-only. Other
    workflows use it only to pull.
 

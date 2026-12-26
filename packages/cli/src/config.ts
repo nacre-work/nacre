@@ -2,6 +2,8 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+import { trimTrailing } from '@nacre.work/sdk'
+
 /**
  * Where the CLI keeps an endpoint and a session.
  *
@@ -43,7 +45,7 @@ function readStored(path: string): Stored {
 }
 
 const sameBase = (one: string, other: string | undefined): boolean =>
-  other !== undefined && one.replace(/\/+$/, '') === other.replace(/\/+$/, '')
+  other !== undefined && trimTrailing(one, '/') === trimTrailing(other, '/')
 
 /**
  * The session to use, from the environment first and the file second.

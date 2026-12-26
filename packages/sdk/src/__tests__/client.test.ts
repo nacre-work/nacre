@@ -980,7 +980,7 @@ describe('an upload ticket', () => {
     )
     const client = new NacreClient({ baseUrl: BASE, token: TOKEN, fetch: fetchImpl })
 
-    for (const _ of [1, 2]) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       const error = await client.uploads
         .send('tkt-secret-value', new Uint8Array([1]), 'text/plain')
         .catch((e: unknown) => e as Error)
