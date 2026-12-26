@@ -1,5 +1,6 @@
 import {
   acrossOrganizations,
+  logger,
   NOTIFY_PER_HOUR,
   notificationMessage,
   plainName,
@@ -42,6 +43,19 @@ import type { Pool, PoolClient } from 'pg'
 const RULE_BATCH = 100
 
 /**
+ * And of those, one organization's share. A rule that keeps failing keeps its
+ * mark and so stays oldest; this is what stops one tenant's being the batch.
+ */
+const RULES_PER_ORG = 10
+
+/**
+ * Addresses one message goes to. The hourly bound counts messages, and
+ * `to_org_admins` names however many administrators somebody created. Those
+ * named explicitly come first.
+ */
+const MAX_ADDRESSES = 50
+
+/**
  * How far behind now the evaluator looks. A row committed late by a long
  * transaction still carries the time that transaction started, so a window
  * ending at `now()` would step past it before it was visible.
@@ -77,7 +91,8 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${String(n
 const more = (total: number): string => (total > SHOWN ? `\n\nAnd ${String(total - SHOWN)} more.` : '')
 
 /** Whose a skill is, in a sentence. */
-const skillOf = (slug: string | null): string => (slug === null ? "the organization's skill" : `the layer ${slug}'s skill`)
+const skillOf = (slug: string | null): string =>
+  slug === null ? "the organization's skill" : `the layer ${plainName(slug)}'s skill`
 
 /** An actor named the way a person reads one, from the tables that hold names. */
 const ACTOR_NAME = `COALESCE(u.email, sa.name, a.actor_type || ' ' || a.actor_id::text)`
@@ -88,9 +103,10 @@ const ACTOR_JOIN = `LEFT JOIN users u ON a.actor_type = 'user' AND u.id = a.acto
  * What one rule found since it was last looked at, or nothing.
  *
  * Every query here is the organization's and its window's. The body is written
- * from names this installation holds — slugs, addresses, an application's
- * registered name — and an application's name is the one string here somebody
- * outside the organization chose, so it goes through `plainName` first.
+ * from names this installation holds — slugs, addresses, a service account's
+ * or an application's name — and every one of them goes through `plainName`:
+ * a control character in one is refused by the outbox's CHECK, and a dotted
+ * name would otherwise arrive as a link.
  */
 async function find(client: PoolClient, rule: DueRule): Promise<Finding | undefined> {
   const counting = rule.window_minutes !== null && rule.threshold !== null
@@ -125,7 +141,7 @@ async function find(client: PoolClient, rule: DueRule): Promise<Finding | undefi
       if (rows.length === 0) return undefined
       const total = Number(rows[0]?.total ?? rows.length)
       const lines = rows.map(
-        (r) => `- ${skillOf(r.slug)}, version ${String(r.version)}, by ${r.who}${r.surface === 'rest' ? '' : ` through ${r.surface === 'mcp-admin' ? 'the administrative MCP' : 'MCP'}`}`,
+        (r) => `- ${skillOf(r.slug)}, version ${String(r.version)}, by ${plainName(r.who)}${r.surface === 'rest' ? '' : ` through ${r.surface === 'mcp-admin' ? 'the administrative MCP' : 'MCP'}`}`,
       )
       return scripts
         ? {
@@ -156,7 +172,7 @@ async function find(client: PoolClient, rule: DueRule): Promise<Finding | undefi
       )
       if (rows.length === 0) return undefined
       const total = Number(rows[0]?.total ?? rows.length)
-      const lines = rows.map((r) => `- "${plainName(r.client ?? 'an application')}", approved by ${r.who}`)
+      const lines = rows.map((r) => `- "${plainName(r.client ?? 'an application')}", approved by ${plainName(r.who)}`)
       return {
         subject: total === 1 ? 'an administrative connection was approved' : `${String(total)} administrative connections were approved`,
         body:
@@ -179,9 +195,9 @@ async function find(client: PoolClient, rule: DueRule): Promise<Finding | undefi
         [rule.org_id, rule.window_minutes, rule.threshold],
       )
       if (rows.length === 0) return undefined
-      const lines = rows.map((r) => `- ${r.who}: denied ${r.denied} times`)
+      const lines = rows.map((r) => `- ${plainName(r.who)}: denied ${r.denied} times`)
       return {
-        subject: rows.length === 1 ? `${rows[0]?.who ?? 'somebody'} was denied repeatedly` : `${String(rows.length)} principals were denied repeatedly`,
+        subject: rows.length === 1 ? `${plainName(rows[0]?.who ?? 'somebody')} was denied repeatedly` : `${String(rows.length)} principals were denied repeatedly`,
         body:
           `In the last ${plural(rule.window_minutes as number, 'minute')}, at least ${String(rule.threshold)} denials each:\n\n${lines.join('\n')}\n\n` +
           'A denial is the permission model working. Many of them from one principal is either a misconfigured client or ' +
@@ -202,7 +218,7 @@ async function find(client: PoolClient, rule: DueRule): Promise<Finding | undefi
       )
       const total = rows.reduce((sum, r) => sum + Number(r.failed), 0)
       if (total < (rule.threshold as number)) return undefined
-      const lines = rows.slice(0, SHOWN).map((r) => `- ${r.slug}: ${r.failed}`)
+      const lines = rows.slice(0, SHOWN).map((r) => `- ${plainName(r.slug)}: ${r.failed}`)
       return {
         subject: `${plural(total, 'document')} failed to index`,
         body:
@@ -230,37 +246,62 @@ async function queue(client: PoolClient, rule: DueRule, finding: Finding): Promi
 /**
  * Look at every rule that is due, queue what each found, and move each one's
  * mark forward — except where the organization's hourly bound refused the
- * message, so it is found again on a later pass rather than lost.
+ * message, so it is found again on a later pass rather than lost. A rule of an
+ * organization already at that bound is not picked at all: held marks do not
+ * move, and they would otherwise head every batch ahead of everybody else's.
+ *
+ * Each rule runs inside a savepoint. One that fails leaves the others, and the
+ * send and expiry passes after this one, as they were.
  */
-export async function evaluateAlertRules(pool: Pool): Promise<{ readonly checked: number; readonly fired: number; readonly held: number }> {
+export async function evaluateAlertRules(
+  pool: Pool,
+): Promise<{ readonly checked: number; readonly fired: number; readonly held: number; readonly failed: number }> {
   return acrossOrganizations(pool, async (client) => {
     const { rows } = await client.query<DueRule>(
       `SELECT id, org_id, kind, layer_id, threshold, window_minutes, recipients, to_org_admins, checked_until, last_fired_at
          FROM alert_rules
-        WHERE removed_at IS NULL AND checked_until < now() - ${SETTLE} - interval '45 seconds'
+        WHERE id IN (
+          SELECT ranked.id FROM (
+            SELECT r.id, row_number() OVER (PARTITION BY r.org_id ORDER BY r.checked_until, r.id) AS place
+              FROM alert_rules r
+             WHERE r.removed_at IS NULL AND r.checked_until < now() - ${SETTLE} - interval '45 seconds'
+               AND (SELECT count(*) FROM notifications n
+                     WHERE n.org_id = r.org_id AND n.created_at > now() - interval '1 hour') < $3
+          ) ranked
+          WHERE ranked.place <= $2
+        )
         ORDER BY checked_until
         LIMIT $1
         FOR UPDATE SKIP LOCKED`,
-      [RULE_BATCH],
+      [RULE_BATCH, RULES_PER_ORG, NOTIFY_PER_HOUR],
     )
     let fired = 0
     let held = 0
+    let failed = 0
     for (const rule of rows) {
-      const finding = await find(client, rule)
-      if (finding !== undefined && !(await queue(client, rule, finding))) {
-        held += 1
-        continue
+      await client.query('SAVEPOINT alert_rule')
+      try {
+        const finding = await find(client, rule)
+        if (finding !== undefined && !(await queue(client, rule, finding))) {
+          held += 1
+        } else {
+          await client.query(
+            `UPDATE alert_rules
+                SET checked_until = now() - ${SETTLE},
+                    last_fired_at = CASE WHEN $3 THEN now() ELSE last_fired_at END
+              WHERE org_id = $1 AND id = $2`,
+            [rule.org_id, rule.id, finding !== undefined],
+          )
+          if (finding !== undefined) fired += 1
+        }
+        await client.query('RELEASE SAVEPOINT alert_rule')
+      } catch (error) {
+        await client.query('ROLLBACK TO SAVEPOINT alert_rule')
+        failed += 1
+        logger.error('alert rule failed', { alert_rule: rule.id, error: String(error) })
       }
-      if (finding !== undefined) fired += 1
-      await client.query(
-        `UPDATE alert_rules
-            SET checked_until = now() - ${SETTLE},
-                last_fired_at = CASE WHEN $3 THEN now() ELSE last_fired_at END
-          WHERE org_id = $1 AND id = $2`,
-        [rule.org_id, rule.id, finding !== undefined],
-      )
     }
-    return { checked: rows.length, fired, held }
+    return { checked: rows.length, fired, held, failed }
   })
 }
 
@@ -278,6 +319,15 @@ interface Claimed {
   attempts: number
 }
 
+function relayFailure(error: unknown): string {
+  const { code, responseCode } = (error ?? {}) as { code?: unknown; responseCode?: unknown }
+  const parts = [
+    ...(typeof code === 'string' && /^[A-Z]{2,30}$/.test(code) ? [code] : []),
+    ...(typeof responseCode === 'number' ? [String(responseCode)] : []),
+  ]
+  return `the mail relay did not accept it${parts.length === 0 ? '' : ` (${parts.join(' ')})`}`
+}
+
 /** Who it goes to, now — active people of its own organization — and where it came from. */
 async function address(
   client: PoolClient,
@@ -287,14 +337,16 @@ async function address(
     `SELECT id, email FROM users
       WHERE org_id = $1 AND disabled_at IS NULL
         AND (id = ANY($2::uuid[]) OR ($3 AND role = 'org_admin'))
-      ORDER BY email`,
-    [n.org_id, n.recipients, n.to_org_admins],
+      ORDER BY (id = ANY($2::uuid[])) DESC, email
+      LIMIT $4`,
+    [n.org_id, n.recipients, n.to_org_admins, MAX_ADDRESSES],
   )
   if (n.source === 'agent') {
     const { rows } = await client.query<{ applied_by: string; application: string }>(
       `SELECT u.email AS applied_by, c.client_name AS application
          FROM users u, oauth_consents oc JOIN oauth_clients c ON c.client_id = oc.client_id
-        WHERE u.org_id = $1 AND u.id = $2 AND oc.org_id = $1 AND oc.id = $3`,
+        WHERE u.org_id = $1 AND u.id = $2 AND u.disabled_at IS NULL
+          AND oc.org_id = $1 AND oc.id = $3 AND oc.revoked_at IS NULL`,
       [n.org_id, n.sent_by, n.consent_id],
     )
     const r = rows[0]
@@ -417,7 +469,7 @@ export async function sendNotifications(
   for (const { n, people, origin } of claimed) {
     if (origin === undefined) {
       dropped += 1
-      await finish(pool, n, { status: 'dropped', error: n.source === 'rule' ? 'the rule was removed' : 'the connection or the person who applied it is gone' })
+      await finish(pool, n, { status: 'dropped', error: n.source === 'rule' ? 'the rule was removed' : 'the connection was revoked, or the person who applied it was disabled or removed' })
       continue
     }
     if (people.length === 0) {
@@ -432,7 +484,10 @@ export async function sendNotifications(
         await mailer.send(notificationMessage(person.email, consoleBase, n, origin))
         to.push(person.id)
       } catch (error) {
-        lastError = String(error).slice(0, 200)
+        // Classified and not quoted: the access log is the organization's to
+        // read, and a relay's own words name the operator's relay. The mailer
+        // has already logged them.
+        lastError = relayFailure(error)
       }
     }
     if (to.length > 0) {

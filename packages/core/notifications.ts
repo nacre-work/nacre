@@ -155,7 +155,7 @@ export function notificationText(
  */
 export function plainName(value: string): string {
   // eslint-disable-next-line no-control-regex -- control characters are what is being removed
-  const line = value.replace(/[\u0000-\u001f\u007f]+/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 80)
+  const line = value.replace(/[\u0000-\u001f\u007f-\u009f]+/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 80)
   return LINKISH.test(line) ? line.replace(/([.:/@])/gu, '$1 ').replace(/\s+/gu, ' ').trim() : line
 }
 

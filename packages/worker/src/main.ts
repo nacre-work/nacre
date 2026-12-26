@@ -703,7 +703,7 @@ async function main(): Promise<void> {
         try {
           if (mailer !== undefined) {
             const rules = await evaluateAlertRules(pool)
-            if (rules.fired > 0 || rules.held > 0) logger.info('alert rules fired', { ...rules })
+            if (rules.fired > 0 || rules.held > 0 || rules.failed > 0) logger.info('alert rules fired', { ...rules })
             const out = await sendNotifications(pool, mailer, config.canonicalUrl, NOTIFY_BATCH)
             if (out.sent + out.dropped + out.failed > 0) logger.info('notifications', { ...out })
           }

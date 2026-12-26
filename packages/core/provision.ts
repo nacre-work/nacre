@@ -68,7 +68,9 @@ export function looksLikeEmail(value: string): boolean {
   // both take a dot, so a long run of dots ending in a space tries every split
   // between them. `POST /v1/users` and the administrative MCP's `create_person`
   // hand it a caller's string; 50,000 characters took five and a half seconds.
-  if (/\s/.test(value)) return false
+  // And no control characters: an address is written into mail and alert text.
+  // eslint-disable-next-line no-control-regex
+  if (/[\s\u0000-\u001f\u007f-\u009f]/.test(value)) return false
   const at = value.indexOf('@')
   if (at < 1 || value.includes('@', at + 1)) return false
   const domain = value.slice(at + 1)
