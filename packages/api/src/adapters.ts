@@ -2556,10 +2556,9 @@ export class PostgresWorkspaces implements Workspaces {
         // forever. Found by a test that walked the listing one item at a time.
         const after = page?.after
         const seek = after === undefined ? '' : ' AND (w.created_at, w.id) > ($2::timestamptz, $3::uuid)'
-        // One extra, because the filter below removes rows the caller may not
-        // reach: without it a page whose last row is filtered out would report
-        // itself as the end of the collection.
-        const cap = page === undefined ? '' : ` LIMIT ${page.limit + 1}`
+        // No LIMIT: the filter below removes rows the caller may not reach,
+        // and a cursor taken from a removed row would hand its id to them.
+        // Workspaces are few — an administrator creates each one.
 
         const { rows } = await client.query<{
           id: string
@@ -2575,7 +2574,7 @@ export class PostgresWorkspaces implements Workspaces {
                     WHERE l.workspace_id = w.id AND l.deleted_at IS NULL) AS layer_ids
              FROM workspaces w
             WHERE w.org_id = $1 AND w.deleted_at IS NULL${seek}
-            ORDER BY w.created_at, w.id${cap}`,
+            ORDER BY w.created_at, w.id`,
           after === undefined ? [auth.orgId] : [auth.orgId, after.createdAt, after.id],
         )
 
@@ -2649,9 +2648,8 @@ export class PostgresWorkspaces implements Workspaces {
           return (['read', 'write', 'admin'] as const).filter((p) => held.has(p))
         }
 
-        const fetched = page === undefined ? rows : rows.slice(0, page.limit)
-        const items = reachable
-          .filter((w) => fetched.some((f) => f.id === w.id))
+        const shown = page === undefined ? reachable : reachable.slice(0, page.limit)
+        const items = shown
           .map((w) => ({
             id: w.id,
             slug: w.slug,
@@ -2661,17 +2659,10 @@ export class PostgresWorkspaces implements Workspaces {
             permissions: permissionsOn(w),
           }))
 
-        // From the last row **fetched**, not the last returned — the same rule
-        // the grant listing follows and for the same reason: the filter above
-        // removes rows the caller may not reach, and a cursor taken from a
-        // survivor would skip everything the filter dropped after it.
-        //
-        // Which makes a short page normal here rather than a signal, and
-        // `next_cursor` the only thing that says whether more exist.
-        const lastFetched = fetched[fetched.length - 1]
+        const last = shown[shown.length - 1]
         const nextCursor =
-          page !== undefined && rows.length > page.limit && lastFetched !== undefined
-            ? encodeCursor({ createdAt: lastFetched.created_at_text, id: lastFetched.id })
+          reachable.length > shown.length && last !== undefined
+            ? encodeCursor({ createdAt: last.created_at_text, id: last.id })
             : null
 
         return { items, nextCursor }
@@ -2833,10 +2824,9 @@ export class PostgresGrants implements Grants {
    * filtered afterwards. That makes `items.length < limit` normal rather than a
    * signal, and `next_cursor` the only thing that says whether more exist.
    *
-   * The cursor comes from the last row **fetched**, not the last returned.
-   * Deriving it from the last returned row would skip everything the filter
-   * removed after it, which is a page of grants silently missing from an
-   * administrator's view of who can reach what.
+   * Rows are read in batches until a page of *visible* ones is full, and the
+   * cursor comes from the last row returned: one taken from a filtered row
+   * would hand its id to somebody who may not see it.
    */
   async list(auth: AuthContext, page?: Page, filter?: GrantFilter): Promise<PageResult<GrantRecord>> {
     return withOrg(
@@ -2852,20 +2842,16 @@ export class PostgresGrants implements Grants {
           params.push(value)
           return `$${params.length}`
         }
-        const after = page?.after
-        const seek =
-          after === undefined
-            ? ''
-            : ` AND (created_at, id) > (${bind(after.createdAt)}::timestamptz, ${bind(after.id)}::uuid)`
         const narrowed = [
           filter?.principalType === undefined ? '' : ` AND principal_type = ${bind(filter.principalType)}`,
           filter?.principalId === undefined ? '' : ` AND principal_id = ${bind(filter.principalId)}::uuid`,
           filter?.scopeType === undefined ? '' : ` AND scope_type = ${bind(filter.scopeType)}`,
           filter?.scopeId === undefined ? '' : ` AND scope_id = ${bind(filter.scopeId)}::uuid`,
         ].join('')
-        const cap = page === undefined ? '' : ` LIMIT ${page.limit}`
+        const batch = page === undefined ? undefined : Math.max(page.limit + 1, 500)
+        const cap = batch === undefined ? '' : ` LIMIT ${batch}`
 
-        const { rows } = await client.query<{
+        interface Row {
           id: string
           principal_type: string
           principal_id: string
@@ -2876,29 +2862,45 @@ export class PostgresGrants implements Grants {
           source: string
           created_at: Date
           created_at_text: string
-        }>(
-          `SELECT id, principal_type, principal_id, scope_type, scope_id, permission, effect, source,
-                  created_at, created_at::text AS created_at_text
-             FROM grants WHERE org_id = $1${seek}${narrowed} ORDER BY created_at, id${cap}`,
-          params,
-        )
+        }
 
-        const inNarrowing = await narrowingAdmits(
-          client,
-          auth,
-          rows.map((r) => ({ type: r.scope_type, id: r.scope_id })),
-          'admin',
-        )
-        const visible = rows
-          .filter(
+        const visible: Row[] = []
+        let after = page?.after
+        for (;;) {
+          const seek =
+            after === undefined
+              ? ''
+              : ` AND (created_at, id) > ($${params.length + 1}::timestamptz, $${params.length + 2}::uuid)`
+          const { rows } = await client.query<Row>(
+            `SELECT id, principal_type, principal_id, scope_type, scope_id, permission, effect, source,
+                    created_at, created_at::text AS created_at_text
+               FROM grants WHERE org_id = $1${seek}${narrowed} ORDER BY created_at, id${cap}`,
+            after === undefined ? params : [...params, after.createdAt, after.id],
+          )
+
+          const inNarrowing = await narrowingAdmits(
+            client,
+            auth,
+            rows.map((r) => ({ type: r.scope_type, id: r.scope_id })),
+            'admin',
+          )
+          visible.push(...rows.filter(
             (r) =>
               referenceAllows(
                 context,
                 { type: r.scope_type as 'workspace' | 'layer' | 'document', id: r.scope_id },
                 'admin',
               ) && inNarrowing({ type: r.scope_type, id: r.scope_id }),
-          )
-          .map((r) => ({
+          ))
+
+          const lastRow = rows[rows.length - 1]
+          if (page === undefined || batch === undefined || rows.length < batch || lastRow === undefined) break
+          if (visible.length > page.limit) break
+          after = { createdAt: lastRow.created_at_text, id: lastRow.id }
+        }
+
+        const shown = page === undefined ? visible : visible.slice(0, page.limit)
+        const items = shown.map((r) => ({
             id: r.id,
             principalType: r.principal_type as GrantRecord['principalType'],
             principalId: r.principal_id,
@@ -2909,17 +2911,13 @@ export class PostgresGrants implements Grants {
             source: r.source,
           }))
 
-        // From the last row fetched rather than the last returned. The filter
-        // above removes rows the caller may not administer, and taking the
-        // cursor from a survivor would skip every row the filter dropped after
-        // it — a page of grants silently missing from an administrator's view.
-        const lastFetched = rows[rows.length - 1]
+        const last = shown[shown.length - 1]
         const nextCursor =
-          page !== undefined && rows.length >= page.limit && lastFetched !== undefined
-            ? encodeCursor({ createdAt: lastFetched.created_at_text, id: lastFetched.id })
+          visible.length > shown.length && last !== undefined
+            ? encodeCursor({ createdAt: last.created_at_text, id: last.id })
             : null
 
-        return { items: visible, nextCursor }
+        return { items, nextCursor }
       },
       this.scope,
     )
@@ -3596,7 +3594,8 @@ export class PostgresReindex implements Reindex {
         // being migrated is not an administrative fact — it explains why a
         // result set moved — and hiding it from someone who can already read
         // the layer buys nothing.
-        const plan = activeResolver().resolve(await contextFor(client, auth, this.principalsCache), 'read')
+        const context = await contextFor(client, auth, this.principalsCache)
+        const plan = activeResolver().resolve(context, 'read')
         if (plan.kind === 'none') return undefined
         // Inside the narrowing too: a reindex's state is a fact about M. T43.
         if (!withinDelegation(auth, layerId, 'read')) return undefined
@@ -3621,7 +3620,15 @@ export class PostgresReindex implements Reindex {
         // worker never writes one — the number is derived, so there is nothing
         // to go stale between batches.
         const left = await this.remaining(client, auth.orgId, layerId, state.shadowVector)
-        return this.statusOf(layerId, layer.vector_name, state, left)
+        const status = this.statusOf(layerId, layer.vector_name, state, left)
+        // The scores name reference queries and `unresolved` names external
+        // ids from the set, which is `admin`'s to read.
+        const administersLayer =
+          referenceAllows(context, { type: 'layer', id: layerId }, 'admin') &&
+          withinDelegation(auth, layerId, 'admin')
+        if (administersLayer || status.check === null) return status
+        const { unresolved: _unresolved, ...check } = status.check
+        return { ...status, check: { ...check, scores: [] } }
       },
       this.scope,
     )

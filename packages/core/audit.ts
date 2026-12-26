@@ -118,7 +118,8 @@ const MAX_AUDIT_DEPTH = 8
  */
 export function auditText(value: string, limit: number = MAX_AUDIT_STRING): string {
   const cut = value.length > limit ? `${value.slice(0, limit)}…` : value
-  return cut.toWellFormed().replaceAll('\u0000', '\uFFFD')
+  // In `u` mode a paired surrogate is one code point, so this matches lone ones.
+  return cut.replace(/\p{Surrogate}/gu, '\uFFFD').replaceAll('\u0000', '\uFFFD')
 }
 
 function bounded(value: unknown, text: number, list: number, depth: number): unknown {
