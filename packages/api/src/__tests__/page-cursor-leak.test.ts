@@ -84,7 +84,7 @@ when('a filtered page', () => {
 
   it('of workspaces names only what it listed, and still ends', async () => {
     const list = new PostgresWorkspaces(pool)
-    const first = await list.list(READER, { limit: 1 })
+    const first = await list.list(READER, { limit: 1, after: undefined })
     expect(first.items.map((w) => w.id)).toEqual([WS[1]])
     expect(named(first.nextCursor)).toBe(WS[1])
     const second = await list.list(READER, { limit: 1, after: decodeCursor(first.nextCursor as string, 'uuid')! })
@@ -94,7 +94,7 @@ when('a filtered page', () => {
 
   it('of grants names only what it listed', async () => {
     const list = new PostgresGrants(pool)
-    const first = await list.list(ADMIN, { limit: 1 })
+    const first = await list.list(ADMIN, { limit: 1, after: undefined })
     expect(first.items.map((g) => g.scopeId)).toEqual([WS[1]])
     expect(named(first.nextCursor)).toBe(first.items[0]?.id)
     const rest = await list.list(ADMIN, { limit: 2, after: decodeCursor(first.nextCursor as string, 'uuid')! })

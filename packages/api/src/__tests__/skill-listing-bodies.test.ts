@@ -85,8 +85,8 @@ when('the skill listings', () => {
 
   it('count and name the files without reading them', async () => {
     returned = []
-    const history = await skills.versions(admin, level, { limit: 200 })
-    const listing = await skills.list(admin, { limit: 200 })
+    const history = await skills.versions(admin, level, { limit: 200, after: undefined })
+    const listing = await skills.list(admin, { limit: 200, after: undefined })
     expect(history?.items.map((v) => v.fileCount)).toEqual([2])
     expect([...(listing.layers.items[0]?.paths ?? [])].sort()).toEqual(['SKILL.md', 'reference/a.md'])
     expect(JSON.stringify(returned)).not.toContain(BODY)

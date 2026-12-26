@@ -47,7 +47,7 @@ describe('a reply is read through a byte limit', () => {
 
   it('leaves room for a full batch of large vectors', async () => {
     const vectors = Array.from({ length: 32 }, () => ({
-      embedding: Array.from({ length: 1024 }, (_, i) => -0.012345678912345678 * (i + 1)),
+      embedding: Array.from({ length: 1024 }, (_, i) => -0.01234567891234568 * (i + 1)),
     }))
     const text = JSON.stringify({ data: vectors }, null, 4)
     await expect(boundedJson(new Response(text), embeddingResponseLimit(32, 1024))).resolves.toBeTruthy()

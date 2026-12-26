@@ -10,7 +10,7 @@ const org = '11111111-1111-1111-1111-111111111111'
 
 /** What the writer hands the database. */
 async function stored(event: Partial<AuditEvent>): Promise<unknown[]> {
-  const query = vi.fn(async (_text: string, _values?: unknown[]) => ({ rows: [], rowCount: 0 }))
+  const query = vi.fn<(text: string, values?: unknown[]) => Promise<{ rows: never[]; rowCount: number }>>(async () => ({ rows: [], rowCount: 0 }))
   const pool = { connect: async () => ({ query, release: () => {} }) } as unknown as Pool
   await withAuditSinks(new PostgresAudit(pool)).write({
     orgId: org,

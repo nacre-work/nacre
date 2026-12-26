@@ -3630,8 +3630,9 @@ export class PostgresReindex implements Reindex {
           referenceAllows(context, { type: 'layer', id: layerId }, 'admin') &&
           withinDelegation(auth, layerId, 'admin')
         if (administersLayer || status.check === null) return status
-        const { unresolved: _unresolved, ...check } = status.check
-        return { ...status, check: { ...check, scores: [] } }
+        const check = { ...status.check, scores: [] }
+        delete (check as { unresolved?: unknown }).unresolved
+        return { ...status, check }
       },
       this.scope,
     )
