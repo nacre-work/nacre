@@ -808,6 +808,20 @@ config file and lives for years by design; a delegation is a person lending thei
 own reach to something else, and lending it is the kind of thing people change
 their mind about.
 
+**Forgetting an application does not undo what it did.** It stops the
+application's own access on the next request, and nothing it made goes with it.
+An application holding an organization administrator's `admin` ceiling, which
+only the API can grant, can create people, including other administrators, reset
+other people's passwords and mint service account keys. Those accounts,
+passwords and keys are ordinary ones and keep working after the connection is
+revoked.
+
+So after revoking an application you do not trust, read the access log for what
+came through it. Every event made through a connection carries
+`client: connection:<id>` ([audit.md](./audit.md)); look for `create_user`,
+`reset_password` and `create_service_account`, then disable the people, reset the
+passwords and revoke the keys it made or changed.
+
 ## Current state
 
 `packages/core/authz/` holds the resolver (`resolve.ts`), the reference
