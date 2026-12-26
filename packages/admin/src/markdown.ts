@@ -42,6 +42,19 @@ export type Block =
   | { readonly kind: 'rule' }
   | { readonly kind: 'table'; readonly head: readonly (readonly Inline[])[]; readonly rows: readonly (readonly (readonly Inline[])[])[] }
 
+/**
+ * What the rendered view draws of a file. Only `SKILL.md` has frontmatter, and
+ * it is shown as it is written above the body: an agent is given the whole
+ * file, so nothing of it may be hidden from whoever is reading it.
+ */
+export function renderedParts(path: string, text: string): { readonly front: string | undefined; readonly body: string } {
+  const normalized = text.replace(/\r\n?/g, '\n')
+  if (path !== 'SKILL.md') return { front: undefined, body: normalized }
+  const { body } = splitFrontmatter(normalized)
+  const front = normalized.slice(0, normalized.length - body.length).trimEnd()
+  return { front: front === '' ? undefined : front, body }
+}
+
 /** The frontmatter and the body, split the way `SKILL.md` is read. */
 export function splitFrontmatter(text: string): { readonly front: Readonly<Record<string, string>>; readonly body: string } {
   const normalized = text.replace(/\r\n?/g, '\n')
@@ -49,20 +62,45 @@ export function splitFrontmatter(text: string): { readonly front: Readonly<Recor
   if (match === null) return { front: {}, body: normalized }
   const front: Record<string, string> = {}
   for (const line of (match[1] ?? '').split('\n')) {
-    const pair = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)
+    const pair = /^([A-Za-z0-9_-]+):\s*([\s\S]*)$/.exec(line)
     if (pair === null) continue
     front[pair[1] as string] = (pair[2] ?? '').replace(/^(['"])(.*)\1$/, '$2').trim()
   }
   return { front, body: normalized.slice(match[0].length) }
 }
 
-const FENCE = /^(\s*)(```+|~~~+)\s*([\w+-]*)\s*$/
-const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/
+/*
+ * A skill is up to 256 KiB a file with no limit on a line, and it is parsed on
+ * the reader's own page: every pattern here is linear. No two quantifiers that
+ * can take the same character sit side by side, and `[\s\S]*` rather than
+ * `.*` is what keeps a line separator from making the one before it back up.
+ */
+const FENCE = /^\s*(```+|~~~+)([\s\S]*)$/
+const HEADING = /^(#{1,6})\s([\s\S]*)$/
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/
-const BULLET = /^\s{0,3}[-*+]\s+(.*)$/
-const NUMBERED = /^\s{0,3}\d{1,9}[.)]\s+(.*)$/
-const QUOTE = /^\s{0,3}>\s?(.*)$/
-const TABLE_SEPARATOR = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/
+const BULLET = /^\s{0,3}[-*+]\s([\s\S]*)$/
+const NUMBERED = /^\s{0,3}\d{1,9}[.)]\s([\s\S]*)$/
+const QUOTE = /^\s{0,3}>\s?([\s\S]*)$/
+
+/** How far ahead a closing `]`, `)` or emphasis mark is looked for. */
+const SPAN = 2000
+
+const fenceOf = (line: string): { readonly marker: string; readonly lang: string } | undefined => {
+  const match = FENCE.exec(line)
+  const lang = (match?.[2] ?? '').trim()
+  return match !== null && /^[\w+-]*$/.test(lang) ? { marker: match[1] as string, lang } : undefined
+}
+
+/** A heading's words, without the closing `#`s. */
+const headingText = (rest: string): string => {
+  const text = rest.trim()
+  let end = text.length
+  while (end > 0 && text[end - 1] === '#') end -= 1
+  return text.slice(0, end).trimEnd()
+}
+
+const tableSeparator = (line: string): boolean =>
+  cells(line).every((cell) => /^:?-{3,}:?$/.test(cell))
 
 const cells = (line: string): string[] => {
   const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '')
@@ -76,7 +114,7 @@ export function parseMarkdown(text: string): Block[] {
 
   const paragraphEnds = (line: string): boolean =>
     line.trim() === '' ||
-    FENCE.test(line) ||
+    fenceOf(line) !== undefined ||
     HEADING.test(line) ||
     RULE.test(line) ||
     BULLET.test(line) ||
@@ -91,9 +129,9 @@ export function parseMarkdown(text: string): Block[] {
       continue
     }
 
-    const fence = FENCE.exec(line)
-    if (fence !== null) {
-      const marker = fence[2] as string
+    const fence = fenceOf(line)
+    if (fence !== undefined) {
+      const marker = fence.marker
       const body: string[] = []
       i += 1
       // An unclosed fence runs to the end, as every renderer reads one.
@@ -102,13 +140,13 @@ export function parseMarkdown(text: string): Block[] {
         i += 1
       }
       i += 1
-      blocks.push({ kind: 'code', lang: fence[3] ?? '', text: body.join('\n') })
+      blocks.push({ kind: 'code', lang: fence.lang, text: body.join('\n') })
       continue
     }
 
     const heading = HEADING.exec(line)
     if (heading !== null) {
-      blocks.push({ kind: 'heading', level: (heading[1] as string).length, inline: parseInline(heading[2] ?? '') })
+      blocks.push({ kind: 'heading', level: (heading[1] as string).length, inline: parseInline(headingText(heading[2] ?? '')) })
       i += 1
       continue
     }
@@ -119,7 +157,7 @@ export function parseMarkdown(text: string): Block[] {
       continue
     }
 
-    if (line.includes('|') && i + 1 < lines.length && TABLE_SEPARATOR.test(lines[i + 1] as string)) {
+    if (line.includes('|') && i + 1 < lines.length && tableSeparator(lines[i + 1] as string)) {
       const head = cells(line).map(parseInline)
       const rows: (readonly Inline[])[][] = []
       i += 2
@@ -149,7 +187,7 @@ export function parseMarkdown(text: string): Block[] {
         const current = lines[i] as string
         const item = marker.exec(current)
         if (item !== null) {
-          items.push(item[1] ?? '')
+          items.push((item[1] ?? '').trimStart())
         } else if (current.trim() !== '' && /^\s{2,}/.test(current) && items.length > 0) {
           // A continuation, or a nested item: kept as text of the item above
           // rather than dropped, which is plainer and never loses a word.
@@ -178,7 +216,8 @@ export function parseMarkdown(text: string): Block[] {
 /** Find the closing delimiter, skipping over a code span on the way. */
 function closing(text: string, from: number, delimiter: string): number {
   let j = from
-  while (j < text.length) {
+  const limit = Math.min(text.length, from + SPAN)
+  while (j < limit) {
     if (text[j] === '`') {
       const end = text.indexOf('`', j + 1)
       if (end === -1) return -1
@@ -222,7 +261,8 @@ export function parseInline(text: string): Inline[] {
     if (c === '[') {
       const close = closing(text, i + 1, ']')
       if (close > i && text[close + 1] === '(') {
-        const end = text.indexOf(')', close + 2)
+        const found = text.slice(close + 2, close + 2 + SPAN).indexOf(')')
+        const end = found === -1 ? -1 : close + 2 + found
         if (end > close) {
           flush()
           const href = text.slice(close + 2, end).trim().split(/\s+/)[0] ?? ''

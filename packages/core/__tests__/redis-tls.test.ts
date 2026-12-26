@@ -13,7 +13,7 @@ describe('a rediss URL', () => {
     const heard: Buffer[] = []
     const server = createServer((socket) => {
       socket.on('error', () => {})
-      socket.on('data', (chunk) => {
+      socket.on('data', (chunk: Buffer) => {
         heard.push(chunk)
         // What a plaintext client would take as success.
         socket.end('+OK\r\n+PONG\r\n')

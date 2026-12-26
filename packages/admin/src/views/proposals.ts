@@ -1,5 +1,6 @@
 import type { Proposal } from '@nacre.work/sdk'
 
+import { revealHidden } from '../skillfiles.js'
 import { client, explain } from '../api.js'
 import { clear, h } from '../dom.js'
 
@@ -107,9 +108,11 @@ function card(proposal: Proposal, message: HTMLElement, load: () => Promise<void
 
   const left = minutesLeft(proposal.expiresAt)
   return h('section', { class: 'panel' },
-    h('h3', {}, proposal.summary),
+    h('h3', {}, revealHidden(proposal.summary)),
     h('dl', { class: 'facts' }, ...proposal.details.flatMap((d) =>
-      d.text === true ? [h('dt', { class: 'path' }, d.label), h('dd', { class: 'text' }, d.value)] : [h('dt', {}, d.label), h('dd', {}, d.value)])),
+      d.text === true
+        ? [h('dt', { class: 'path' }, revealHidden(d.label)), h('dd', { class: 'text' }, revealHidden(d.value))]
+        : [h('dt', {}, revealHidden(d.label)), h('dd', {}, revealHidden(d.value))])),
     h('p', { class: 'muted' },
       `Proposed through ${proposal.connection.application ?? 'an application'}`,
       proposal.module === null ? '' : `, by the ${proposal.module} module`,

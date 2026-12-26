@@ -219,6 +219,26 @@ function openUser(root: HTMLElement): void {
   dialog.showModal()
 }
 
+/**
+ * What a save sends: only what differs from what the dialog opened with. The
+ * listing it was opened from can be old, and sending an untouched `disabled:
+ * false` would re-enable somebody another administrator has just disabled.
+ */
+export function userChanges(
+  user: Pick<User, 'role' | 'disabledAt' | 'externalId'>,
+  form: { readonly role: string; readonly enabled: boolean; readonly subject: string },
+): { role?: 'member' | 'org_admin'; disabled?: boolean; externalId?: string | null } {
+  const shown = user.role === 'org_admin' ? 'org_admin' : 'member'
+  const typed = form.subject.trim()
+  const externalId = typed === '' ? null : typed
+  return {
+    ...(form.role === shown ? {} : { role: form.role === 'org_admin' ? 'org_admin' as const : 'member' as const }),
+    ...(form.enabled === (user.disabledAt === null) ? {} : { disabled: !form.enabled }),
+    // Emptied, it unlinks.
+    ...(externalId === (user.externalId ?? null) ? {} : { externalId }),
+  }
+}
+
 function editUser(user: User, root: HTMLElement): void {
   const role = h('select', { class: 'input' },
     h('option', { value: 'member' }, 'member'),
@@ -237,16 +257,8 @@ function editUser(user: User, root: HTMLElement): void {
       message.className = 'form-message'
       message.textContent = 'Saving…'
       try {
-        // Sent only when it changed, so saving a role does not write the
-        // subject back into the access log as though it had been set again.
-        // Emptied, it unlinks.
-        const typed = subject.value.trim()
-        const externalId = typed === '' ? null : typed
-        const done = await client().users.update(user.id, {
-          role: role.value === 'org_admin' ? 'org_admin' : 'member',
-          disabled: !enabled.checked,
-          ...(externalId === user.externalId ? {} : { externalId }),
-        })
+        const changes = userChanges(user, { role: role.value, enabled: enabled.checked, subject: subject.value })
+        const done = Object.keys(changes).length === 0 || await client().users.update(user.id, changes)
         if (!done) {
           message.className = 'form-message error'
           message.textContent = 'No such user, or this token may not administer this organization.'

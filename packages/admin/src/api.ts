@@ -394,6 +394,10 @@ function renewingFetch(): typeof globalThis.fetch {
       renewed = undefined
     }
 
+    // Signed out, or signed in again, while the renewal was in flight. What
+    // came back belongs to a session this tab has left, so it is not stored.
+    if (sessionStorage.getItem(REFRESH_KEY) !== refresh) return first
+
     /*
      * A gate answered the renewal instead of renewing it.
      *
