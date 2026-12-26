@@ -1433,6 +1433,17 @@ export async function claimCopyable(
           WHERE l.reindex_state ->> 'status' = 'running'
             AND l.reindex_state ->> 'phase'  = 'copying'
             AND l.deleted_at IS NULL AND o.deleted_at IS NULL
+            -- One copy per organization at a time: two would each build from
+            -- the collection the other is about to replace, and the second to
+            -- finish would move the pointer to one without the first's slot.
+            -- The layer already claimed stands for its organization, so the
+            -- rest wait; else the lowest id does.
+            AND l.id = (SELECT w.id FROM layers w
+                         WHERE w.org_id = l.org_id AND w.deleted_at IS NULL
+                           AND w.reindex_state ->> 'status' = 'running'
+                           AND w.reindex_state ->> 'phase' = 'copying'
+                         ORDER BY (w.reindex_state ->> 'copy_claimed_at') IS NULL, w.id
+                         LIMIT 1)
             AND (l.reindex_state ->> 'copy_claimed_at' IS NULL
                  OR (l.reindex_state ->> 'copy_claimed_at')::timestamptz
                     < now() - make_interval(secs => $2))

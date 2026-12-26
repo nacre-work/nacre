@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { createPool } from '@nacre.work/core'
 import type { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -93,6 +95,23 @@ when('the collection copy claim', () => {
 
   afterAll(async () => {
     await pool?.end()
+  })
+
+  it('copies for one layer of an organization at a time', async () => {
+    const other = randomUUID()
+    await pool.query(
+      `INSERT INTO layers (id, org_id, workspace_id, slug, name, provider_id, vector_name, reindex_state)
+       VALUES ($1,$2,$3,'copyclaim-2','C2',$4,'v1',$5::jsonb)`,
+      [other, ORG, ids.ws, ids.provider, copying],
+    )
+    try {
+      const both = await claimCopyable(pool, 8, 900)
+      expect(both.filter((t) => t.orgId === ORG)).toHaveLength(1)
+      const meanwhile = await claimCopyable(pool, 8, 900)
+      expect(meanwhile.filter((t) => t.orgId === ORG)).toEqual([])
+    } finally {
+      await pool.query('DELETE FROM layers WHERE id = $1', [other])
+    }
   })
 
   it('claims once, and refuses a second claim while the lease holds', async () => {
