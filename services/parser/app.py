@@ -55,6 +55,8 @@ import ipaddress
 import json
 import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -81,6 +83,35 @@ FETCH_DEADLINE_SECONDS = 60
 PARSE_SLOTS = 8
 SLOT_WAIT_SECONDS = 30
 _SLOTS = threading.BoundedSemaphore(PARSE_SLOTS)
+
+# How long one socket operation on an incoming request may stall, and the bound
+# on reading a whole request body. Without them a caller that declares a length
+# and sends nothing holds a parse slot forever.
+REQUEST_TIMEOUT_SECONDS = 60
+
+# Binary extraction runs in a child process of its own, bounded in time and in
+# memory: the extractors are native code over hostile input, and a file that
+# makes one allocate or spin without end must cost one refusal and not this
+# process. The time bound sits below the worker's 120 s abort. The memory bound
+# covers the child's heap and anonymous mappings; the default leaves several
+# times what a large real document needs (a .docx of 200,000 paragraphs peaks
+# near 370 MB).
+EXTRACT_TIMEOUT_SECONDS = 90
+EXTRACT_MEMORY_MB_DEFAULT = 1024
+EXTRACT_MEMORY_MB = int(os.environ.get("NACRE_PARSER_EXTRACT_MEMORY_MB") or EXTRACT_MEMORY_MB_DEFAULT)
+
+# One sentence for every URL that did not yield a page: a name that does not
+# resolve, an address this service refuses, and a server that failed. The text
+# reaches whoever asked for the ingest, and telling those apart would let them
+# ask which internal names exist.
+_UNFETCHABLE = (
+    "the url could not be fetched; an address that is not public is refused "
+    "unless the operator allows it"
+)
+
+# Azure's platform endpoint: publicly numbered, reachable only from inside.
+_REFUSED = frozenset({ipaddress.ip_address("168.63.129.16")})
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 # Off by default. A deployment that genuinely indexes an internal wiki sets it,
 # and does so knowing that any tenant who can call POST /v1/documents can then
@@ -124,7 +155,16 @@ def _is_public(address: str) -> bool:
     # metadata endpoint), private ranges, multicast, and the reserved blocks.
     # Checking one property rather than a list of CIDRs is deliberate: the list
     # is the thing that gets an entry missed, and IPv6 doubles it.
-    return ip.is_global
+    if ip.version == 6:
+        # An IPv4 address carried inside an IPv6 one is judged as itself. The
+        # NAT64 well-known prefix is "global" to `ipaddress`, and a gateway
+        # translates `64:ff9b::a9fe:a9fe` straight to the metadata endpoint.
+        embedded = ip.ipv4_mapped or ip.sixtofour
+        if embedded is None and ip in _NAT64:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if embedded is not None:
+            return _is_public(str(embedded))
+    return ip.is_global and ip not in _REFUSED
 
 
 def _public_addresses(host: str, port: int) -> list[tuple]:
@@ -138,14 +178,14 @@ def _public_addresses(host: str, port: int) -> list[tuple]:
     try:
         resolved = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as error:
-        raise ParseError("url does not resolve") from error
+        raise ParseError(_UNFETCHABLE) from error
 
     usable = [r for r in resolved if r[0] in (socket.AF_INET, socket.AF_INET6)]
     if not usable:
-        raise ParseError("url does not resolve")
+        raise ParseError(_UNFETCHABLE)
     for _family, _type, _proto, _canon, sockaddr in usable:
         if not _is_public(sockaddr[0]):
-            raise ParseError("url resolves to an address this service will not fetch")
+            raise ParseError(_UNFETCHABLE)
     return usable
 
 
@@ -183,6 +223,66 @@ def _check_reachable(url: str) -> None:
     _public_addresses(host, parts.port or (443 if parts.scheme == "https" else 80))
 
 
+class _Watch:
+    """
+    The wall-clock bound on one fetch.
+
+    A socket timeout bounds one operation, so a server that drips a header, a
+    chunk size or a `100 Continue` every few seconds never trips it — and those
+    are read inside `open()` and `read1()`, where no loop of ours gets a turn.
+    So the bound is applied from outside: at the deadline every socket this
+    fetch opened is shut down, and whatever is blocked on one returns.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self.deadline = time.monotonic() + seconds
+        self.expired = False
+        self._lock = threading.Lock()
+        self._sockets: list[socket.socket] = []
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+
+    def __enter__(self) -> "_Watch":
+        self._timer.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._timer.cancel()
+        with self._lock:
+            for sock in self._sockets:
+                sock.close()
+            self._sockets.clear()
+
+    def remaining(self) -> float:
+        return max(self.deadline - time.monotonic(), 0.001)
+
+    def add(self, sock: socket.socket) -> None:
+        # A duplicate of the descriptor: wrapping a socket in TLS detaches the
+        # original object, and a shutdown on either reaches the connection.
+        duplicate = sock.dup()
+        with self._lock:
+            self._sockets.append(duplicate)
+            if self.expired:
+                self._shutdown(duplicate)
+
+    def _expire(self) -> None:
+        with self._lock:
+            self.expired = True
+            for sock in self._sockets:
+                self._shutdown(sock)
+
+    @staticmethod
+    def _shutdown(sock: socket.socket) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+# The fetch this thread is running, so a connection it opens can register.
+_CURRENT = threading.local()
+
+
 def _guarded_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, **_kw):  # noqa: ANN001, ANN201
     """
     `socket.create_connection`, connecting only to an address it has judged.
@@ -195,14 +295,29 @@ def _guarded_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_
     used to say that closing rebinding "breaks TLS verification"; it does not,
     because the name the handshake presents and the address the socket dials
     are two separate arguments.
+
+    With the escape hatch on, the address is not judged and the fetch is still
+    watched.
     """
     host, port = address[0], address[1]
+    watch: _Watch | None = getattr(_CURRENT, "watch", None)
+    if ALLOW_PRIVATE:
+        targets = [(host, port)]
+    else:
+        targets = [(sockaddr[0], port) for *_rest, sockaddr in _public_addresses(host, port)]
     last: OSError | None = None
-    for _family, _type, _proto, _canon, sockaddr in _public_addresses(host, port):
+    for target in targets:
+        bound = timeout
+        if watch is not None:
+            bound = min(watch.remaining(), FETCH_TIMEOUT_SECONDS)
         try:
-            return socket.create_connection((sockaddr[0], port), timeout, source_address)
+            sock = socket.create_connection(target, bound, source_address)
         except OSError as error:
             last = error
+            continue
+        if watch is not None:
+            watch.add(sock)
+        return sock
     assert last is not None
     raise last
 
@@ -236,16 +351,24 @@ class _GuardedRedirects(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, ANN201
         _check_reachable(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        following = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if following is not None:
+            # urllib reads a redirect's whole body before following it, with no
+            # size at all — the one body `MAX_BYTES` never saw. Closed, that
+            # read returns nothing.
+            fp.close()
+        return following
 
 
 def _opener() -> urllib.request.OpenerDirector:
-    handlers: list = [_GuardedRedirects, urllib.request.ProxyHandler({})]
-    # The escape hatch keeps urllib's own connections, since it exists to reach
-    # private addresses; everywhere else the socket goes through the guard.
-    if not ALLOW_PRIVATE:
-        handlers += [_GuardedHTTPHandler, _GuardedHTTPSHandler]
-    return urllib.request.build_opener(*handlers)
+    # Every socket goes through `_guarded_connection`, escape hatch or not: it
+    # is also what hands the socket to the fetch's deadline.
+    return urllib.request.build_opener(
+        _GuardedRedirects,
+        urllib.request.ProxyHandler({}),
+        _GuardedHTTPHandler,
+        _GuardedHTTPSHandler,
+    )
 
 
 def fetch(url: str) -> bytes:
@@ -254,25 +377,31 @@ def fetch(url: str) -> bytes:
     # default, which reads the environment's proxy variables: this service holds
     # no credentials and must not start borrowing the environment's, and a proxy
     # would be the one host the guard never sees.
-    deadline = time.monotonic() + FETCH_DEADLINE_SECONDS
-    with _opener().open(url, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        chunks: list[bytes] = []
-        size = 0
-        while size <= MAX_BYTES:
-            if time.monotonic() > deadline:
-                raise ParseError(
-                    f"the page took longer than {FETCH_DEADLINE_SECONDS} seconds to arrive and was not fetched",
-                )
-            # `read1`, not `read`: `read(n)` waits for n bytes or the end, so a
-            # server dripping a byte at a time held one call open as long as it
-            # liked and the deadline was never consulted. `read1` returns what
-            # one receive delivered, and each one is bounded by the socket
-            # timeout, so this ends within the deadline plus one of those.
-            chunk = response.read1(min(64 * 1024, MAX_BYTES + 1 - size))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            size += len(chunk)
+    late = f"the page took longer than {FETCH_DEADLINE_SECONDS} seconds to arrive and was not fetched"
+    with _Watch(FETCH_DEADLINE_SECONDS) as watch:
+        _CURRENT.watch = watch
+        try:
+            with _opener().open(url, timeout=FETCH_TIMEOUT_SECONDS) as response:
+                chunks: list[bytes] = []
+                size = 0
+                while size <= MAX_BYTES and not watch.expired:
+                    # `read1`, not `read`: what one receive delivered, so the
+                    # size is checked as the page arrives.
+                    chunk = response.read1(min(64 * 1024, MAX_BYTES + 1 - size))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    size += len(chunk)
+        except Exception as error:
+            if watch.expired:
+                raise ParseError(late) from error
+            raise
+        finally:
+            _CURRENT.watch = None
+        # A socket shut down reads as the end of the page, so a truncated body
+        # must be refused here rather than indexed.
+        if watch.expired:
+            raise ParseError(late)
         return b"".join(chunks)
 
 
@@ -437,6 +566,58 @@ def parse_document(raw: bytes, declared: str) -> dict:
     return {"text": text, "blocks": [], "metadata": {"bytes": len(raw), "format": fmt}}
 
 
+def _limit_child() -> None:
+    """Lower this process's own limits, before any extractor is loaded."""
+    try:
+        import resource
+
+        memory = EXTRACT_MEMORY_MB * 1024 * 1024
+        cpu = EXTRACT_TIMEOUT_SECONDS
+        resource.setrlimit(resource.RLIMIT_DATA, (memory, memory))
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 5))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    except (ImportError, OSError, ValueError):  # pragma: no cover - not this platform
+        pass
+
+
+def _extract_child(declared: str) -> None:
+    """The child's whole life: bytes on stdin, one JSON line on stdout."""
+    _limit_child()
+    try:
+        answer = {"ok": parse_document(sys.stdin.buffer.read(), declared)}
+    except ParseError as error:
+        answer = {"error": str(error)}
+    sys.stdout.write("\n" + json.dumps(answer) + "\n")
+
+
+def parse_isolated(raw: bytes, declared: str) -> dict:
+    """`parse_document`, in a process that may die without taking this one."""
+    command = [sys.executable, "-I", os.path.abspath(__file__), "--extract", declared]
+    environment = dict(os.environ)
+    # Each extractor thread costs a stack out of the memory bound, and by
+    # default there is one per host core.
+    environment.setdefault("RAYON_NUM_THREADS", "2")
+    try:
+        child = subprocess.run(  # noqa: S603 - our own file, no shell
+            command,
+            input=raw,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=EXTRACT_TIMEOUT_SECONDS,
+            env=environment,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ParseError(f"the document took longer than {EXTRACT_TIMEOUT_SECONDS} seconds to extract") from error
+
+    if child.returncode == 0:
+        answer = json.loads(child.stdout.strip().rsplit(b"\n", 1)[-1])
+        if "ok" in answer:
+            return answer["ok"]
+        raise ParseError(answer["error"])
+    raise ParseError("the document could not be extracted within the parser's memory and time limits")
+
+
 def _pdf_failure(error: Exception) -> str:
     """Our wording for a parser failure, never the parser's.
 
@@ -476,11 +657,11 @@ def parse_source(source: dict) -> dict:
             raise ParseError("url must be a string")
         try:
             raw = fetch(url)
-        except urllib.error.URLError as error:
-            # The reason, not the exception: a URLError's string can carry the
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
+            # One sentence, not the exception: a URLError's string can carry the
             # target it failed to reach, and this is the one place a caller
             # could use the failure to probe what is reachable from here.
-            raise ParseError("the url could not be fetched") from error
+            raise ParseError(_UNFETCHABLE) from error
         if len(raw) > MAX_BYTES:
             raise ParseError("document exceeds the size limit")
         text = _decode(raw)
@@ -493,6 +674,22 @@ def parse_source(source: dict) -> dict:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = REQUEST_TIMEOUT_SECONDS
+
+    def _body(self, length: int) -> bytes:
+        """Exactly `length` bytes, within one bound for the whole of them."""
+        deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
+        chunks: list[bytes] = []
+        remaining = length
+        while remaining > 0:
+            if time.monotonic() > deadline:
+                raise TimeoutError("the request body did not arrive in time")
+            chunk = self.rfile.read1(min(64 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
 
     def _reply(self, status: int, body: dict) -> None:
         payload = json.dumps(body).encode("utf-8")
@@ -519,13 +716,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             self._parse()
+        except TimeoutError:
+            self.close_connection = True
         finally:
             _SLOTS.release()
 
     def _parse(self) -> None:
 
-        length = int(self.headers.get("content-length") or 0)
+        declared_length = (self.headers.get("content-length") or "0").strip()
+        # Digits and nothing else: `-1` passes `> MAX_BYTES` and then reads
+        # until the caller closes.
+        if not (declared_length.isascii() and declared_length.isdigit()):
+            self.close_connection = True
+            self._reply(400, {"error": "content-length must be a number of bytes"})
+            return
+        length = int(declared_length)
         if length > MAX_BYTES:
+            self.close_connection = True
             self._reply(413, {"error": "document exceeds the size limit"})
             return
 
@@ -538,9 +745,9 @@ class Handler(BaseHTTPRequestHandler):
         declared = (self.headers.get("content-type") or "").split(";")[0].strip().lower()
 
         if FORMAT_ALIASES.get(declared, declared) in FORMATS:
-            raw = self.rfile.read(length)
+            raw = self._body(length)
             try:
-                self._reply(200, parse_document(raw, declared))
+                self._reply(200, parse_isolated(raw, declared))
             except ParseError as error:
                 self._reply(422, {"error": str(error)})
             except Exception:  # noqa: BLE001
@@ -558,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         try:
-            source = json.loads(self.rfile.read(length) or b"{}")
+            source = json.loads(self._body(length) or b"{}")
         except json.JSONDecodeError:
             self._reply(400, {"error": "body is not JSON"})
             return
@@ -584,3 +791,12 @@ def serve() -> None:
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)  # noqa: S104
     print(json.dumps({"msg": "parser listening", "port": port}), flush=True)
     server.serve_forever()
+
+
+if __name__ == "__main__":
+    # Only the extraction child runs this file as a script; the service is
+    # `python -m services.parser`.
+    if len(sys.argv) == 3 and sys.argv[1] == "--extract":
+        _extract_child(sys.argv[2])
+    else:
+        raise SystemExit("run this service as: python -m services.parser")

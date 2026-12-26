@@ -48,6 +48,7 @@ NACRE_RERANKER_ENABLED=false          # true needs an endpoint; minimal has none
 NACRE_RERANK_CANDIDATES=50            # fetched from the index, cut to top_k after scoring
 NACRE_PARSER_ENDPOINT=http://parser:8090
 NACRE_PARSER_ALLOW_PRIVATE_URLS=      # read by the parser sidecar; see below
+NACRE_PARSER_EXTRACT_MEMORY_MB=1024   # read by the parser sidecar; see below
 NACRE_OAUTH_CONSENT_URL=              # optional; where a browser picks the agent
 
 # ─── the embedding adapter (`hosted` profile only, nothing has a default) ───
@@ -912,6 +913,18 @@ caller into the chooser of an outbound request's destination.
 It went undocumented from the day it was added, because the check that holds
 this reference against the code knew about TypeScript and the parser is Python.
 That is fixed on both sides: `lint:config` reads the sidecars now too.
+
+### `NACRE_PARSER_EXTRACT_MEMORY_MB`
+
+Read by the **parser sidecar**. The memory, in MiB, that extracting one binary
+document may take; `1024` by default, and `384` in the Helm chart
+(`parser.extractMemoryMb`), below the pod's 512 MiB limit.
+
+A PDF or an Office file is extracted in a child process with this bound and 90
+seconds. Past either, that document is refused and the parser carries on. Raise
+it, together with the container's own limit, if a large real document is refused
+with "could not be extracted within the parser's memory and time limits". A
+`.docx` of 200,000 paragraphs peaks near 370 MiB.
 
 ### The embedding adapter
 

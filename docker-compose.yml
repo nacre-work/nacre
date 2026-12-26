@@ -328,6 +328,8 @@ services:
       dockerfile: docker/Dockerfile.parser
     restart: unless-stopped
     expose: ["8090"]
+    environment:
+      NACRE_PARSER_EXTRACT_MEMORY_MB: ${NACRE_PARSER_EXTRACT_MEMORY_MB:-1024}
     networks: [parsing]
 
   # ─────────────────────────── hosted ───────────────────────────
