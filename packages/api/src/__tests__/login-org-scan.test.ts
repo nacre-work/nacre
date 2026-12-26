@@ -108,4 +108,29 @@ when('the no-slug login path bounds how many organizations it scans', () => {
     expect(connects).toBeLessThanOrEqual(MAX_UNSCOPED_ORG_SCAN + 1)
     expect(connects).toBeGreaterThan(0)
   })
+
+  it('takes as many for an address in two organizations as for one in none', async () => {
+    // Stopping at the second match would make the time taken say that the
+    // address is held more than once.
+    const email = 'twice@login-scan.test'
+    // Its own pool: `pool.connect` is wrapped to count, and `pool.query` goes
+    // through it.
+    const seed = createPool({ connectionString: url as string })
+    try {
+      await seed.query(
+        `INSERT INTO users (org_id, email, role)
+         SELECT id, $1, 'member' FROM organizations WHERE slug LIKE 'login-scan-fixed-%'
+         ON CONFLICT (org_id, email) DO NOTHING`,
+        [email],
+      )
+    } finally {
+      await seed.end()
+    }
+    connects = 0
+    expect(await login.login({ email: 'nobody@login-scan.test', password: 'x' })).toBeUndefined()
+    const none = connects
+    connects = 0
+    expect(await login.login({ email, password: 'x' })).toBeUndefined()
+    expect(connects).toBe(none)
+  })
 })

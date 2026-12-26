@@ -70,6 +70,11 @@ export interface AuthContext {
  * lookup here that exists to be *immediate*: it answers "may this authority
  * still be exercised", and the answer changes when an administrator acts.
  */
+export interface Accounts {
+  /** The account's role now, or `undefined` where it may not act at all. */
+  standing(orgId: string, userId: string): Promise<{ readonly role: OrgRole } | undefined>
+}
+
 export interface Delegations {
   /**
    * The delegation, or `undefined` when it must not be exercised.
@@ -156,6 +161,17 @@ export interface VerifyOptions {
    * accepted as its user. Invariant 3: a check that cannot run denies.
    */
   readonly delegations?: Delegations
+  /**
+   * The account behind a user's own token, read on every request.
+   *
+   * A JWT says what was true when it was signed. Without this read a disabled
+   * account kept its authority until the token expired, and an administrator
+   * demoted or disabled could use that window to enable themselves again, or
+   * mint a service key that outlives it. Where it is wired, the role is the
+   * database's and not the claim's. `undefined` is no such account, a disabled
+   * one, or one in a deleted organization — one refusal.
+   */
+  readonly accounts?: Accounts
   /**
    * `admin` on the administrative MCP's verifier, and absent everywhere else.
    *
@@ -382,6 +398,7 @@ type Refusal =
   | 'claims_incomplete'
   | 'delegation_claim_malformed'
   | 'delegations_unavailable'
+  | 'account_unavailable'
   | 'delegation_unresolved'
   | 'delegation_subject_mismatch'
   | 'delegation_surface_mismatch'
@@ -592,7 +609,10 @@ export async function authenticate(
     // keeps it out; this is the line that still holds if the two audiences
     // were ever configured to the same string.
     if (options.surface === 'admin') return refuse('admin_surface_not_delegated', 'The token is not valid.', { org })
-    return base
+    if (type !== 'user' || options.accounts === undefined) return base
+    const account = await options.accounts.standing(org, sub)
+    if (account === undefined) return refuse('account_unavailable', 'The token is not valid.', { org })
+    return { ...base, role: account.role }
   }
 
   // ── a delegated token ──

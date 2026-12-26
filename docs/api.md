@@ -182,6 +182,9 @@ POST   /v1/me/second-factor/webauthn                               → creation 
 POST   /v1/me/second-factor/webauthn/finish    {challenge, …}      → recovery codes, once
 POST   /v1/me/second-factor/webauthn/assert                        → assertion options
 DELETE /v1/me/second-factor/{id}       {code|assertion}            → 204
+
+# Both enrolment starts take {code|assertion} from a factor already enrolled,
+# and require it when there is one.
 ```
 
 **Two kinds, and which are offered is answered rather than assumed.** `GET
@@ -640,9 +643,16 @@ last-administrator guard covers both spellings: a change that would leave the
 organization with no active `org_admin` is a `409`, because every endpoint that
 could appoint one is behind the role being given up.
 
-Disabling stops sign-in and refresh immediately. It does **not** revoke grants,
-and an access token already issued keeps verifying until it expires — that is a
-property of a JWT and `NACRE_ACCESS_TOKEN_TTL` is the window.
+Disabling takes effect on the next request: a user's own token is checked
+against the account every time, so sign-in, refresh and access tokens already
+issued all stop, and a demotion applies as immediately. It revokes the
+account's sessions — enabling it again does not bring them back — and it does
+**not** revoke grants or connected applications, which are suspended while the
+account is disabled.
+
+A password changed, reset by an administrator or recovered ends every session
+and disconnects every application connected to act as that person; connections
+acting as a service account stay.
 
 `DELETE /v1/groups/{id}` removes the group and the grants naming it. There is
 no foreign key to remove them — `principal_id` addresses three tables, so it is

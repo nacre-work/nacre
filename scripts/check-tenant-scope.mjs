@@ -98,8 +98,8 @@ const EXEMPT = {
       'whileAuthenticating: an authorization code is found by its hash, which is what says which organization it belongs to',
     ],
     [
-      'SELECT org_id FROM oauth_refresh_tokens WHERE token_hash = $1',
-      'whileAuthenticating: an OAuth refresh token is found by its hash, which is what says which organization it belongs to',
+      'SELECT org_id, consent_id FROM oauth_refresh_tokens WHERE token_hash = $1',
+      'whileAuthenticating: an OAuth refresh token is found by its hash, which is what says which organization and connection it belongs to',
     ],
     [
       'UPDATE oauth_refresh_tokens SET used_at = now() WHERE id = $1',

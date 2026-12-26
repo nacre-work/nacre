@@ -22,6 +22,7 @@
 
 import type { Pool } from 'pg'
 
+import { PostgresAccounts } from './accounts.js'
 import type { VerifyOptions } from './auth.js'
 import { PostgresDelegations } from './oauth-store.js'
 import { PostgresServiceKeys } from './service-keys.js'
@@ -37,8 +38,9 @@ import { PostgresServiceKeys } from './service-keys.js'
 export function postgresVerification(
   pool: Pool,
   role?: string,
-): Required<Pick<VerifyOptions, 'serviceKeys' | 'delegations'>> {
+): Required<Pick<VerifyOptions, 'serviceKeys' | 'delegations' | 'accounts'>> {
   return {
+    accounts: new PostgresAccounts(pool, role),
     serviceKeys: new PostgresServiceKeys(pool, role),
     delegations: new PostgresDelegations(pool, role),
   }

@@ -254,6 +254,9 @@ when('delegation · a person lending their own reach', () => {
     }
   })
 
+  /** What an exchange writes in the spent token's place. */
+  const successor = () => ({ token: `rt-next-${Math.random()}`, expiresAt: new Date(Date.now() + 600_000) })
+
   it('T16 · resolves as its user, and the principal is the person', async () => {
     const { token, delegationId } = await connect(context(PERSON))
     const auth = await present(token)
@@ -317,7 +320,7 @@ when('delegation · a person lending their own reach', () => {
     // grant is dead" — because the client then discards the token this branch
     // exists to preserve. The endpoint turns this answer into a `503` with
     // `Retry-After`; the distinction has to survive the port to get there.
-    expect(await refreshTokens.rotate(refresh)).toBe('suspended')
+    expect(await refreshTokens.rotate(refresh, successor())).toBe('suspended')
 
     await disabled(false)
     const restored = await present(token)
@@ -326,7 +329,7 @@ when('delegation · a person lending their own reach', () => {
     // The grant was untouched throughout, which is the sentence that makes
     // "suspended" different from "revoked".
     expect(await documents.read(restored, DOC_IN_L)).toBeDefined()
-    expect(await refreshTokens.rotate(refresh)).toBeDefined()
+    expect(await refreshTokens.rotate(refresh, successor())).toBeDefined()
   })
 
   it('T19 · forgetting the application stops it, and the person is unaffected', async () => {

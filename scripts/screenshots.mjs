@@ -1251,6 +1251,8 @@ await shot('add-authenticator', {
     // Continue, because the secret is on the *second* step and the first
     // version of this shot photographed a name field — the screen it was added
     // to show was one press away and not in the picture.
+    // The account has factors, so adding one asks for a code from them.
+    await page.getByRole('textbox', { name: 'Current code' }).fill('123456')
     await page.getByRole('button', { name: 'Continue' }).click()
     await page.waitForTimeout(300)
   },

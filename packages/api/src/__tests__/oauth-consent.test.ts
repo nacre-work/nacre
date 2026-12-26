@@ -122,6 +122,9 @@ when('the OAuth consent flow, against the database', () => {
     return rotated as Exclude<T, 'suspended'>
   }
 
+  /** What an exchange writes in the spent token's place. */
+  const successor = (token: string = generateCode()) => ({ token, expiresAt: new Date(Date.now() + 60_000) })
+
   const setDisabled = async (id: string, disabled: boolean): Promise<void> => {
     const c = await pool.connect()
     try {
@@ -291,10 +294,10 @@ when('the OAuth consent flow, against the database', () => {
     expect(await consents.revoke(admin, c1)).toBe(true)
 
     // The forgotten one cannot renew...
-    expect(await refresh.rotate(t1)).toBeUndefined()
+    expect(await refresh.rotate(t1, successor())).toBeUndefined()
     // ...and the other is untouched, which is the whole distinction between
     // forgetting an application and revoking an agent.
-    expect(granted(await refresh.rotate(t2))?.subject).toEqual({
+    expect(granted(await refresh.rotate(t2, successor()))?.subject).toEqual({
       actsAs: 'service_account',
       serviceAccountId: agent.account.id,
     })
@@ -331,16 +334,15 @@ when('the OAuth consent flow, against the database', () => {
     const first = generateCode()
     await refresh.issue(ORG, consentId, first, undefined, new Date(Date.now() + 60_000))
 
-    const rotated = granted(await refresh.rotate(first))
-    expect(rotated?.subject).toEqual({ actsAs: 'service_account', serviceAccountId: agent.account.id })
     const second = generateCode()
-    await refresh.issue(ORG, consentId, second, rotated!.family, new Date(Date.now() + 60_000))
+    const rotated = granted(await refresh.rotate(first, successor(second)))
+    expect(rotated?.subject).toEqual({ actsAs: 'service_account', serviceAccountId: agent.account.id })
 
     // Replaying the spent one: the legitimate holder has already exchanged it,
     // so two parties hold it and there is no telling which is genuine. Neither
     // continues — the whole family goes, not just the token.
-    expect(await refresh.rotate(first)).toBeUndefined()
-    expect(await refresh.rotate(second)).toBeUndefined()
+    expect(await refresh.rotate(first, successor())).toBeUndefined()
+    expect(await refresh.rotate(second, successor())).toBeUndefined()
   })
 
   it('refuses to renew once the agent it acts as is revoked', async () => {
@@ -361,11 +363,11 @@ when('the OAuth consent flow, against the database', () => {
 
     // Not `'suspended'`: a revoked service account does not come back, so the
     // token must die rather than wait.
-    expect(await refresh.rotate(token)).toBeUndefined()
+    expect(await refresh.rotate(token, successor())).toBeUndefined()
     // And asked twice, for the same reason the suspension case asks twice —
     // a refusal that spent the token on the way past would answer
     // differently the second time, and nothing here should.
-    expect(await refresh.rotate(token)).toBeUndefined()
+    expect(await refresh.rotate(token, successor())).toBeUndefined()
   })
 
   it('suspends a delegation while its person is disabled, and restores it', async () => {
@@ -402,15 +404,15 @@ when('the OAuth consent flow, against the database', () => {
     await setDisabled(person, true)
     // Not `undefined`: the distinction is the whole point, because the caller
     // turns one into "start again" and the other into "not yet".
-    expect(await refresh.rotate(token)).toBe('suspended')
+    expect(await refresh.rotate(token, successor())).toBe('suspended')
     // And asked twice, because a suspension that spent the token on the way
     // past would answer differently the second time — which is exactly what
     // would make re-enabling a reconnection.
-    expect(await refresh.rotate(token)).toBe('suspended')
+    expect(await refresh.rotate(token, successor())).toBe('suspended')
 
     await setDisabled(person, false)
     // The same token, never reissued and never replaced.
-    const restored = granted(await refresh.rotate(token))
+    const restored = granted(await refresh.rotate(token, successor()))
     expect(restored?.subject).toEqual({ actsAs: 'user', userId: person })
     expect(restored?.consentId).toBe(consentId)
   })

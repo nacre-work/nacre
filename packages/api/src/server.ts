@@ -2434,6 +2434,37 @@ async function handleSecondFactorRoutes(
         return
       }
 
+      /*
+       * Adding a factor to an account that has one takes a current proof from
+       * it, on the same argument removing one does — and more so, because a
+       * factor added with a stolen session would then be the proof that
+       * removes the owner's. Asked where an enrolment begins: confirming one
+       * needs a pending row or a challenge this server issued, and confirming
+       * any factor discards every enrolment begun earlier.
+       */
+      if ((rest === '' || rest === '/webauthn') && req.method === 'POST' && (await factors.required(orgId, userId))) {
+        const { code, assertion } = (body ?? {}) as { code?: unknown; assertion?: unknown }
+        const proof = readProof(code, assertion)
+        if (proof === undefined) {
+          const problem = badRequest(
+            instance,
+            requestId,
+            "This account already has a second factor: 'code' or 'assertion' from it is required to add another.",
+          )
+          send(res, problem.status, problem.toJSON(), requestId)
+          return
+        }
+        const proved =
+          proof.kind === 'code'
+            ? await factors.verify(orgId, userId, proof.code)
+            : await factors.verifyWebAuthnAssertion(orgId, userId, proof.response)
+        if (!proved) {
+          const problem = notFound(instance, requestId)
+          send(res, problem.status, problem.toJSON(), requestId)
+          return
+        }
+      }
+
       if (rest === '' && req.method === 'POST') {
         const label = (body as { label?: unknown } | undefined)?.label
         const named = typeof label === 'string' && label.trim() !== '' ? label.trim().slice(0, 60) : 'Authenticator'
@@ -2822,38 +2853,41 @@ async function handleAuth(
       // meets the limit. The source limit bounds that; on its own it would
       // over-trust topology, because an office behind one NAT is one source.
       //
-      // Checked in that order and reported as one 429 with the address limit's
-      // headers, which is the tighter of the two: the alternative is a response
-      // whose RateLimit-Remaining depends on which limit fired, and that is a
-      // signal about other people's traffic.
+      // The source first, and a request it refuses never reaches the address's
+      // count: counted the other way round, a client past its own limit went on
+      // spending the budget of every address it named, and so kept any number
+      // of people from signing in with a correct password.
       const subject = createHash('sha256').update(email.trim().toLowerCase()).digest('hex').slice(0, 32)
       const source = clientSource(req, { trustProxy: options.trustProxy ?? 0 })
-
-      const decisions = [await options.limits.check(subject, 'login')]
-      // `undefined` means the transport gave no address to key on. Skipped
-      // rather than folded into a shared bucket — one bucket for every client
-      // that cannot be identified is a denial of service with extra steps.
-      if (source !== undefined && options.limitPolicies.login_source !== undefined) {
-        decisions.push(await options.limits.check(`src:${source}`, 'login_source'))
-      }
-
-      const refused = decisions.find((d) => !d.allowed)
-      if (refused !== undefined) {
+      const refuseLimited = (decision: LimitDecision, headers: Record<string, string>): void => {
         const problem = new Problem({
           type: 'https://nacre.work/errors/rate-limited',
           title: 'Too many requests',
           status: 429,
-          detail: `Too many sign-in attempts. Try again in ${refused.reset} seconds.`,
+          detail: `Too many sign-in attempts. Try again in ${decision.reset} seconds.`,
           instance,
           requestId,
         })
-        send(
-          res,
-          problem.status,
-          problem.toJSON(),
-          requestId,
-          limitHeaders(decisions[0] as LimitDecision, options.limitPolicies.login, 'login'),
-        )
+        send(res, problem.status, problem.toJSON(), requestId, headers)
+      }
+
+      // `undefined` means the transport gave no address to key on. Skipped
+      // rather than folded into a shared bucket — one bucket for every client
+      // that cannot be identified is a denial of service with extra steps.
+      let counted: string | undefined
+      if (source !== undefined && options.limitPolicies.login_source !== undefined) {
+        const decision = await options.limits.check(`src:${source}`, 'login_source')
+        if (!decision.allowed) {
+          refuseLimited(decision, limitHeaders(decision, options.limitPolicies.login_source, 'login_source'))
+          return
+        }
+        counted = `src:${source}`
+      }
+      const decision = await options.limits.check(subject, 'login')
+      if (!decision.allowed) {
+        // Refused costs nothing, whichever limit refused it.
+        if (counted !== undefined) await options.limits.release(counted, 'login_source')
+        refuseLimited(decision, limitHeaders(decision, options.limitPolicies.login, 'login'))
         return
       }
     }
@@ -3767,7 +3801,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
     return
   }
 
-  if (req.method === 'GET' && instance === '/metrics') {
+  // The path as it arrived, not the parsed one. A front door matches its own
+  // normalised form and forwards the raw target, and `//v1/metrics` or
+  // `/v1%2Fa/../metrics` both read here as `/metrics` while reading there as a
+  // path under `/v1/`. A scraper asks for exactly this.
+  if (req.method === 'GET' && (req.url ?? '').split('?')[0] === '/metrics') {
     // Unauthenticated by default, like every Prometheus endpoint, and therefore
     // carrying nothing that is not already a count. No document ids, no query
     // text, no organization ids — organizations appear by slug, which is in the
@@ -4142,7 +4180,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
           fail('invalid_request', "'refresh_token' is required.")
           return
         }
-        const rotated = await oauth.refreshTokens.rotate(presented)
+        const next = generateCode()
+        const rotated = await oauth.refreshTokens.rotate(presented, {
+          token: next,
+          expiresAt: new Date(Date.now() + oauth.refreshTtlSeconds * 1000),
+        })
         if (rotated === 'suspended') {
           // The one refusal that is not final, and therefore the one that must
           // not be `invalid_grant`.
@@ -4188,14 +4230,6 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
           fail('invalid_grant', 'The refresh token is unknown, expired, already used, or the connection was ended.')
           return
         }
-        const next = generateCode()
-        await oauth.refreshTokens.issue(
-          rotated.orgId,
-          rotated.consentId,
-          next,
-          rotated.family,
-          new Date(Date.now() + oauth.refreshTtlSeconds * 1000),
-        )
         const issued = await oauth.mint(rotated)
         send(
           res,
@@ -4257,13 +4291,18 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
       let refresh: string | undefined
       if (approved.consentId !== undefined) {
         refresh = generateCode()
-        await oauth.refreshTokens.issue(
+        const family = await oauth.refreshTokens.issue(
           approved.orgId,
           approved.consentId,
           refresh,
           undefined,
           new Date(Date.now() + oauth.refreshTtlSeconds * 1000),
         )
+        // Ended between the exchange of the code and here.
+        if (family === undefined) {
+          fail('invalid_grant', 'The connection was ended.')
+          return
+        }
       }
 
       // `no-store`, which RFC 6749 requires of this response and which matters
@@ -5207,12 +5246,34 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
         return
       }
 
+      // Guesses at the current password are counted per person, on the sign-in
+      // budget for one address: the current password is what stands between a
+      // stolen session and the account, and nothing else bounds trying it but
+      // the general request budget. A success is given back.
+      const attempts = `pw:${auth.principal.id}`
+      if (options.limits !== undefined && options.limitPolicies?.login !== undefined) {
+        const decision = await options.limits.check(attempts, 'login')
+        if (!decision.allowed) {
+          const problem = new Problem({
+            type: 'https://nacre.work/errors/rate-limited',
+            title: 'Too many requests',
+            status: 429,
+            detail: `Too many attempts. Try again in ${decision.reset} seconds.`,
+            instance,
+            requestId,
+          })
+          send(res, problem.status, problem.toJSON(), requestId, limitHeaders(decision, options.limitPolicies.login, 'login'))
+          return
+        }
+      }
+
       const outcome = await options.login.changePassword(
         auth.orgId,
         auth.principal.id,
         currentPassword,
         newPassword,
       )
+      if (outcome !== 'wrong-password') await options.limits?.release(attempts, 'login')
 
       if (typeof outcome === 'string') {
         await options.audit.write({

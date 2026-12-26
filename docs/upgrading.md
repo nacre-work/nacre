@@ -286,6 +286,45 @@ matching covers the whole corpus rather than the recent end of it.
 Each section says what the version asked of an operator. A release that asked
 nothing says so.
 
+### Unreleased — sessions and sign-in limits; check `.env` and your ports
+
+Fixes to authentication and sessions. No migration.
+
+**Compose.** The API's own port (8080) is published on `127.0.0.1` only, and the
+API trusts one proxy, so sign-in limits count real clients behind the `web`
+front door instead of everybody as one. Three things to check:
+
+- A `.env` copied from an earlier `.env.example` carries `NACRE_TRUST_PROXY=0`,
+  which still wins. Remove the line.
+- Something on another host calling port 8080 should call the `web` port
+  (8082), which serves the same API. To keep 8080 published set
+  `NACRE_API_BIND=0.0.0.0` and `NACRE_TRUST_PROXY=0`.
+- With a TLS proxy in front of `web`, set `NACRE_TRUST_PROXY=2`. An
+  `NACRE_API_HOST_PORT` that included an address belongs in `NACRE_API_BIND`.
+
+**Helm.** `limits.trustProxy` now defaults to what the chart renders — one for
+`web`, one for the ingress. Set it if a load balancer appends to
+`X-Forwarded-For` in front of the ingress. `--reuse-values` carries the old `0`
+forward; set `limits.trustProxy=null`.
+
+**What behaves differently.**
+
+- A disabled or demoted account loses its authority on its next request, not
+  when its access token expires. A console or script holding a disabled user's
+  token gets `401`.
+- Changing, resetting or recovering a password disconnects the applications
+  connected to act as that person. They are approved again through the consent
+  screen. Disabling an account ends its sessions for good.
+- Adding a second factor to an account that has one takes a code or a key from
+  it. A client calling `POST /v1/me/second-factor` or `.../webauthn` for a
+  second factor sends `code` or `assertion`.
+- Service account keys of a deleted organization are refused.
+- `init` run against an existing organization refuses an address that is not
+  already one of its administrators, and sets no password where the
+  organization has other people in it.
+- `/metrics` answers on exactly that path, and the front door refuses a path
+  starting `//` or containing an encoded slash.
+
 ### 0.41.7 — asks nothing of an operator
 
 The dependency floor is five days now rather than two weeks, and this is what

@@ -97,6 +97,7 @@ when('a registered sign-in gate', () => {
       refreshTokenTtl: 86_400,
       secondFactors: {
         required: async () => true,
+        confirmedIds: async () => [],
         verify: async () => true,
         beginWebAuthnAssertion: async () => undefined,
         verifyWebAuthnAssertion: async () => true,

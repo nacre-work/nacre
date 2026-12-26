@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg'
 
 import type { AuthContext } from './auth.js'
 import { pageOf, type Page, type PageResult } from './pagination.js'
+import { endAccessOnPasswordChange, revokeRefreshTokens } from './sessions.js'
 
 /**
  * Users and groups — the principals a grant is issued to.
@@ -482,6 +483,11 @@ export class PostgresUsers implements Users {
             WHERE org_id = $1 AND id = $2`,
           [auth.orgId, id, role, disabled, change.externalId !== undefined, change.externalId ?? null],
         )
+        // Disabling ends the sessions rather than only refusing them while it
+        // lasts: an unspent refresh token would otherwise come back to life
+        // when the account is enabled again. Connected applications are only
+        // suspended, which `disabled_at` does by itself.
+        if (disabled) await revokeRefreshTokens(client, auth.orgId, id)
         return (rowCount ?? 0) > 0 ? 'updated' : 'no-user'
       },
     ))
@@ -508,18 +514,10 @@ export class PostgresUsers implements Users {
         [auth.orgId, id, passwordHash],
       )
       if ((rowCount ?? 0) === 0) return 'no-user'
-      // Every one, the same statement Login.changePassword and password
-      // recovery both run on the same row. Omitting it was the one way this
-      // reset differed from its two siblings: a refresh token issued before
-      // the reset kept renewing after it, so an administrator rotating a
-      // credential they believe is compromised — which docs/api.md names
-      // this endpoint as the way to do for a published, shared account —
-      // left every session already open on it running.
-      await client.query(
-        `UPDATE refresh_tokens SET revoked_at = now()
-          WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
-        [auth.orgId, id],
-      )
+      // Sessions and connected applications alike, the same call
+      // Login.changePassword and password recovery both make: rotating a
+      // credential somebody else holds has to end what they did with it.
+      await endAccessOnPasswordChange(client, auth.orgId, id, auth.principal)
       return { password }
     })
   }

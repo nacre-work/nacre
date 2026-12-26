@@ -353,6 +353,7 @@ reading `authentication refused` with the `request_id` the caller was given:
 | `unverifiable` | No configured key verified the signature: another installation's token, a rotation that dropped the previous key, or an expiry. |
 | `claims_incomplete` | It verified and does not say who it is. A token this deployment signed and no longer understands — check for a version skew between processes. |
 | `delegation_claim_malformed` | A `del` claim that is not a string. |
+| `account_unavailable` | A user's own token whose account is disabled, is not there, or belongs to a deleted organization. |
 | `delegations_unavailable` | This process was wired without the delegations port, so every *delegated* token fails while service-account keys keep working. |
 | `delegation_unresolved` | `oauth_consents` by the logged `delegation` id: no such row, `revoked_at` set (the connection was forgotten), or its person disabled. |
 | `delegation_subject_mismatch` | The token's subject and the connection's differ; both ids are on the line. |
@@ -541,28 +542,14 @@ IPv6 clients are counted per `/64` rather than per address: a single subscriber
 is handed a /64, so counting whole addresses means one allocation is more
 buckets than there are requests.
 
-**The shipped Compose profiles default to `0`, and that default does not match
-the topology they run.** Every profile also runs `web` (nginx) in front of
-`api` and `mcp`, proxying `/v1`, `/oauth` and `/.well-known`, so a request that
-arrives through it the way `docs/quickstart.md` describes carries the proxy's
-own socket address at `NACRE_TRUST_PROXY=0` — one bucket for every real client
-behind that front door. Raising it to `1` is not a one-line change here,
-though: `docker-compose.yml` also publishes `api`'s and `mcp`'s own ports
-(`NACRE_API_HOST_PORT`, `NACRE_MCP_HOST_PORT`) directly beside `web`'s, and
-that is by design — the MCP transport's own discovery document is built from
-whichever `Host` a client actually used precisely because a client may reach
-it either through the proxy or on its own port, with nothing in front. With
-`NACRE_TRUST_PROXY=1` and those ports still reachable, a direct caller sends
-its own `X-Forwarded-For` and is trusted as whatever address it names,
-defeating the limit rather than merely leaving it at the unsafe default. Making
-this safe by default is therefore a topology decision — whether the
-unproxied ports stay reachable from outside the host at all — and not only a
-configuration one; it is recorded here rather than changed silently. An
-operator who terminates all external traffic at `web` (binding
-`NACRE_API_HOST_PORT`/`NACRE_MCP_HOST_PORT` to `127.0.0.1`, or not publishing
-them past their own firewall) should set `NACRE_TRUST_PROXY=1`; one who leaves
-the other two ports reachable from outside gets no real benefit from raising
-it.
+**The shipped topologies set it for their own proxies.** Compose sets `1` on
+`api`, for the `web` front door, and publishes the API's own port on loopback
+only (`NACRE_API_BIND`): a port reachable beside the proxy lets a direct caller
+send its own `X-Forwarded-For` and be counted as whatever address it names. Put
+a TLS terminator in front of `web` and the value is `2`. Publish the API port
+directly instead and set `0`. The Helm chart derives it from `web.enabled` and
+`ingress.enabled` — `limits.trustProxy` overrides that where there is a load
+balancer in front of the ingress. The MCP transport does not read it.
 
 Separately, and independently of any of this, **the number of passwords being
 verified at once is bounded inside the process**. scrypt runs on libuv's thread
@@ -1516,6 +1503,10 @@ says so rather than implying it happens by itself.**
   capability the open product does not have.
 
 Three variables belong to the Compose file rather than to the product:
+**`NACRE_API_BIND`** (default `127.0.0.1`) — the host address Compose publishes
+the API's own port on. The same API is served by `web`; see
+[the login limits](#the-login-endpoint-is-limited-twice) before widening it.
+
 **`NACRE_API_HOST_PORT`** (default 8080), **`NACRE_MCP_HOST_PORT`** (default
 8081) and **`NACRE_WEB_HOST_PORT`** (default 8082) are the host-side ports
 `docker compose` publishes the API, the MCP transport and the admin UI's `web`

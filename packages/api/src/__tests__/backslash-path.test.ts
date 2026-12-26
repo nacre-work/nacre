@@ -84,12 +84,11 @@ describe('a backslash in the raw request-target', () => {
     expect(res.status).toBe(400)
   })
 
-  it('leaves an ordinary path with no backslash untouched', async () => {
+  it('does not serve /metrics under another spelling either', async () => {
+    // The parsed path is `/metrics` here too, and a front door that matched
+    // `/v1/` would have forwarded it. Only the exact path is the endpoint.
     const res = await rawGet('/v1/../metrics')
-    // No backslash at all: WHATWG parsing collapses this to /metrics too,
-    // which is the existing, intended behaviour for a *forward* slash — the
-    // finding is specifically about the backslash disagreement between an
-    // edge and this process, not about '..' itself.
-    expect(res.status).toBe(200)
+    expect(res.status).not.toBe(200)
+    expect(res.body).not.toContain('nacre_documents_total')
   })
 })

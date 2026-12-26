@@ -1450,6 +1450,8 @@ paths:
         both succeed. Setting the password ends **every other session**: a reset
         is what somebody does when they think their password is known, and
         leaving the refresh tokens alive would leave whoever knows it signed in.
+        Applications connected to act as this person are disconnected, as on
+        `POST /me/password`.
 
 
         A password is at least 12 characters and there is no other rule. A
@@ -2092,7 +2094,16 @@ paths:
         the client must adopt it. A `204` here would sign a person out of the
         browser they changed their password in.
 
+        Applications connected to act **as this person** are disconnected too,
+        and codes not yet exchanged are spent: a delegation renews without its
+        person, so ending only the sessions would leave one approved by whoever
+        knew the old password. Connections that act as a service account stay.
+        A recovery link and `POST /users/{id}/password` do the same.
+
         A second factor is untouched, the same as on a recovery link.
+
+        Attempts are counted per person, on the sign-in budget for one address;
+        past it the answer is `429`.
 
         A password is at least 12 characters and there is no other rule.
       requestBody:
@@ -2125,6 +2136,11 @@ paths:
             this endpoint explains, because it is about what the caller sent —
             a bare refusal is a person retyping something that will never be
             accepted.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429':
+          description: Too many attempts at the current password.
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -2219,6 +2235,15 @@ paths:
         assuming. A security key goes through
         `POST /me/second-factor/webauthn` and needs no key to seal anything,
         since it stores a public key and no secret at all.
+
+        **An account that already has a factor proves it first**: `code` (from
+        an authenticator, or a recovery code) or `assertion` (from a security
+        key, over options from `POST /me/second-factor/webauthn/assert`).
+        Without that, a stolen session could add a factor of its own and use it
+        to remove the owner's. `400` with neither, `404` with a wrong one.
+        Confirming any factor discards every enrolment begun before it.
+        Through an enrolment challenge the proof is a `code`: that challenge
+        cannot ask for an assertion.
       tags: [auth]
       requestBody:
         required: false
@@ -2227,6 +2252,9 @@ paths:
             schema:
               type: object
               properties:
+                code: { type: string, description: 'From a factor already enrolled, or a recovery code.' }
+                assertion:
+                  allOf: [{ $ref: '#/components/schemas/WebAuthnAssertion' }]
                 label: { type: string, description: "What to call it; two phones need telling apart. Defaults to \"Authenticator\"." }
       responses:
         '201':
@@ -2312,7 +2340,20 @@ paths:
         `NACRE_CANONICAL_URL` and nothing else, so that is a deployment with no
         canonical URL — and for a service account and a delegation, as
         everything under `/me/second-factor` is.
+
+        An account that already has a factor proves it in the body, as
+        `POST /me/second-factor` describes.
       tags: [auth]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: { type: string, description: 'From a factor already enrolled, or a recovery code.' }
+                assertion:
+                  allOf: [{ $ref: '#/components/schemas/WebAuthnAssertion' }]
       responses:
         '201':
           description: What to hand `navigator.credentials.create`
@@ -4060,6 +4101,10 @@ paths:
         Without this an administrator whose colleague lost their password has no
         route that does not go through the database, which is the gap this whole
         surface exists to close.
+
+
+        Every session of that person ends, and every application connected to
+        act as them is disconnected.
 
 
         A disabled account is still resettable on purpose: re-enabling and

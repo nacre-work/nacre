@@ -2078,12 +2078,18 @@ export class NacreClient {
      *
      * Nothing counts it until `confirm`: a secret that has never produced a
      * correct code is one that did not reach an authenticator.
+     *
+     * On an account that already has a factor, `proof` is a current code, a
+     * recovery code or a key's assertion from it; without one the server
+     * refuses.
      */
-    begin: async (input: { label?: string } = {}): Promise<BegunSecondFactor> => {
+    begin: async (
+      input: { label?: string; proof?: string | WebAuthnAssertion } = {},
+    ): Promise<BegunSecondFactor> => {
       const body = (await this.#request({
         method: 'POST',
         path: '/v1/me/second-factor',
-        body: input.label === undefined ? {} : { label: input.label },
+        body: { ...(input.label === undefined ? {} : { label: input.label }), ...proofJson(input.proof) },
       })) as Record<string, unknown>
       return {
         id: String(body.id ?? ''),
@@ -2113,7 +2119,7 @@ export class NacreClient {
       await this.#request({
         method: 'DELETE',
         path: `/v1/me/second-factor/${encodeURIComponent(id)}`,
-        body: typeof proof === 'string' ? { code: proof } : { assertion: assertionJson(proof) },
+        body: proofJson(proof),
       })
     },
 
@@ -2123,10 +2129,14 @@ export class NacreClient {
      * The challenge has to exist on the server before the browser is asked for
      * anything, or the signature would be over a number the client chose.
      */
-    beginWebAuthn: async (): Promise<WebAuthnRegistrationOptions> => {
+    beginWebAuthn: async (
+      /** From a factor already enrolled. Required when there is one. */
+      proof?: string | WebAuthnAssertion,
+    ): Promise<WebAuthnRegistrationOptions> => {
       const body = (await this.#request({
         method: 'POST',
         path: '/v1/me/second-factor/webauthn',
+        body: proofJson(proof),
       })) as Record<string, unknown>
       const rp = (body.rp ?? {}) as Record<string, unknown>
       const user = (body.user ?? {}) as Record<string, unknown>
@@ -2301,6 +2311,12 @@ function secondFactorFrom(f: Record<string, unknown>): SecondFactor {
     createdAt: String(f.created_at ?? ''),
     lastUsedAt: f.last_used_at === null || f.last_used_at === undefined ? null : String(f.last_used_at),
   }
+}
+
+/** A proof of possession as the body carries it: a code, or an assertion. */
+function proofJson(proof: string | WebAuthnAssertion | undefined): Record<string, unknown> {
+  if (proof === undefined) return {}
+  return typeof proof === 'string' ? { code: proof } : { assertion: assertionJson(proof) }
 }
 
 /** One writer for the wire shape, so two call sites cannot spell it two ways. */

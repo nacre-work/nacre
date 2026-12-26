@@ -113,6 +113,10 @@ export class PostgresServiceKeys implements ServiceKeyResolver {
     )
 
     if (matched === undefined) return undefined
+    // A deleted organization's keys end with it, as its people's sign-in does.
+    // Asked after the match and on `organizations` alone, which is not tenant
+    // data, so nothing joins into the cross-tenant lookup above.
+    if (!(await this.organizationLive(matched.orgId))) return undefined
 
     // Outside the authenticating transaction, and scoped to the organization
     // the key just identified. The policy that let the lookup happen is
@@ -140,7 +144,19 @@ export class PostgresServiceKeys implements ServiceKeyResolver {
     }
   }
 
+  private async organizationLive(orgId: string): Promise<boolean> {
+    return withOrg(
+      this.pool,
+      orgId,
+      async (client) =>
+        (await client.query('SELECT 1 FROM organizations WHERE id = $1 AND deleted_at IS NULL', [orgId])).rows
+          .length === 1,
+      this.role === undefined ? {} : { role: this.role },
+    )
+  }
+
   async active(orgId: string, id: string): Promise<boolean> {
+    if (!(await this.organizationLive(orgId))) return false
     return withOrg(
       this.pool,
       orgId,
