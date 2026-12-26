@@ -30,6 +30,7 @@ import {
   repairAfterCopy,
   claimPurgeable,
   claimReindexable,
+  deferCheck,
   dueChecks,
   claimStranded,
   dueCollections,
@@ -546,6 +547,8 @@ async function main(): Promise<void> {
         vector,
         limit: k,
       }),
+    defer: (target) =>
+      deferCheck(pool, target.orgId, target.layerId, target.shadowVector, APP_ROLE),
     record: (target, verdict) =>
       recordCheck(pool, target.orgId, target.layerId, target.shadowVector, verdict, APP_ROLE),
     finishIfDone: (orgId: string, layerId: string, shadow: string) =>
