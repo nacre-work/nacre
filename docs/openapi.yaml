@@ -266,7 +266,7 @@ components:
             id:    { type: [string, 'null'], format: uuid }
             label: { type: string }
         surface: { type: string, enum: [api, mcp, admin, system] }
-        client:  { type: [string, 'null'], description: From the MCP client's _meta. }
+        client:  { type: [string, 'null'], description: 'The connected application the request came through, as connection:<id>; null otherwise.' }
         action:  { type: string, example: search }
         target:
           type: object
