@@ -253,7 +253,7 @@ async function main(): Promise<void> {
       bar.append(el('code', {}, current), ...(markdown ? [seg] : []))
       body.append(
         markdown && mode === 'rendered'
-          ? renderMarkdown(splitFrontmatter(text).body, { files: paths, open: (path) => void open(path) })
+          ? renderMarkdown(current === 'SKILL.md' ? splitFrontmatter(text).body : text, { files: paths, open: (path) => void open(path) })
           : el('pre', { class: 'source' }, text),
       )
     }

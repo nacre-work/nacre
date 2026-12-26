@@ -613,7 +613,7 @@ export function loadMailConfig(env: NodeJS.ProcessEnv = process.env): MailConfig
     ])
   }
   if (parsed.hostname === '') {
-    throw new ConfigError([`NACRE_SMTP_URL names no host: ${String(url)}.`])
+    throw new ConfigError([`NACRE_SMTP_URL names no host: ${shownValue(String(url))}.`])
   }
 
   return { url: url as string, from: from as string }
@@ -1078,18 +1078,26 @@ class Reader {
     try {
       new URL(raw)
     } catch {
-      this.problems.push(`${key} is not a URL: ${JSON.stringify(raw)}`)
+      this.problems.push(`${key} is not a URL: ${shownValue(raw)}`)
       return raw
     }
     if (!/^https?:$/.test(safeProtocol(raw))) {
       this.problems.push(
-        `${key} must be an http or https URL, and is ${JSON.stringify(raw)}. ` +
+        `${key} must be an http or https URL, and is ${shownValue(raw)}. ` +
           'A bare host and port parses as a URL — the host ends up empty and every ' +
           'request goes nowhere.',
       )
     }
     return raw
   }
+}
+
+/**
+ * A refused value as a log may carry it. A URL's credentials sit before an `@`,
+ * and a value too broken to parse cannot be trimmed down to the rest.
+ */
+function shownValue(raw: string): string {
+  return raw.includes('@') ? '(not shown: it holds credentials)' : JSON.stringify(raw)
 }
 
 /** The protocol, or an empty string when the value does not parse at all. */

@@ -113,7 +113,7 @@ export class MetadataIndexer {
   readonly #client: QdrantClient
   readonly #limit: number
   /** Per collection, the `meta.` fields known to be indexed. */
-  readonly #known = new Map<string, Set<string>>()
+  readonly #known = new Map<string, Promise<Set<string>>>()
   readonly #atLimit = new Set<string>()
 
   constructor(client: QdrantClient, limit: number = METADATA_INDEX_LIMIT) {
@@ -127,17 +127,22 @@ export class MetadataIndexer {
    * process that built it is a cache nothing invalidates. Staleness is harmless
    * anyway — the operation it saves is idempotent.
    */
-  async #indexed(collection: string): Promise<Set<string>> {
+  #indexed(collection: string): Promise<Set<string>> {
+    // The promise and not the answer, so callers arriving together count
+    // against one set rather than each against its own copy of the limit.
     const cached = this.#known.get(collection)
     if (cached !== undefined) return cached
 
+    const read = this.#read(collection)
+    this.#known.set(collection, read)
+    read.catch(() => this.#known.delete(collection))
+    return read
+  }
+
+  async #read(collection: string): Promise<Set<string>> {
     const info = await this.#client.getCollection(collection)
     const schema = (info.payload_schema ?? {}) as Record<string, unknown>
-    const fields = new Set(
-      Object.keys(schema).filter((field) => field.startsWith(`${METADATA_PREFIX}.`)),
-    )
-    this.#known.set(collection, fields)
-    return fields
+    return new Set(Object.keys(schema).filter((field) => field.startsWith(`${METADATA_PREFIX}.`)))
   }
 
   async ensure(collection: string, keys: Iterable<string>): Promise<void> {
@@ -163,12 +168,18 @@ export class MetadataIndexer {
           continue
         }
 
-        await this.#client.createPayloadIndex(collection, {
-          field_name: field,
-          field_schema: 'keyword' as never,
-          wait: true,
-        })
+        // Taken before the wait, so the limit is not passed while it lasts.
         indexed.add(field)
+        try {
+          await this.#client.createPayloadIndex(collection, {
+            field_name: field,
+            field_schema: 'keyword' as never,
+            wait: true,
+          })
+        } catch (error) {
+          indexed.delete(field)
+          throw error
+        }
       }
     } catch (cause) {
       // Never fatal. See the note on this class.
