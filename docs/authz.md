@@ -414,6 +414,17 @@ Two details decide whether it works at all:
 There is an integration test for each of those, and a test that no table is
 left enabled-but-not-forced.
 
+### What ranking statistics can show
+
+The lexical branch scores a term by how rare it is, and that statistic (IDF) is
+Qdrant's, computed over the whole collection — one per organization — and not
+over what the caller may read. No document the caller may not see is returned or
+counted in `top_k`, but the *order* of the ones they may is influenced by the
+others, so a caller who can also add documents could in principle learn whether a
+rare term appears somewhere else in their organization. Removing that takes a
+collection per permission set, which is not on offer; it is recorded here so it
+is a known limit and not a surprise.
+
 ## The vector payload carries no permission cache
 
 `org_id`, `layer_id`, `doc_id`, `deleted` and the caller's `meta.*` fields, and

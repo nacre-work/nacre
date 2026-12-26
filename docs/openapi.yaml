@@ -2143,6 +2143,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '404':
           description: >
             A service account, which has no password, or a delegation, which was
@@ -3175,8 +3176,10 @@ paths:
       description: >
         Requires `read` and not `admin`: that the layer you can search is being
         migrated explains why a result set moved, and hiding it from someone who
-        can already read the layer buys nothing. `404` when the layer has never
-        been reindexed.
+        can already read the layer buys nothing. The recall check's `scores` and
+        `unresolved` are the exception: they name the reference set and are
+        given only to somebody who administers the layer. `404` when the layer
+        has never been reindexed.
       responses:
         '200':
           description: The state.
@@ -4006,8 +4009,10 @@ paths:
             about the organization's state rather than about what they can see.
         '403':
           description: >
-            The target holds `platform_admin`. That role administers the
-            installation rather than this organization, so it is not issued,
+            The caller is a connected application resetting the password of the
+            person it acts for — the new one would sign in with no ceiling and
+            outlive the connection — or the target holds `platform_admin`. That
+            role administers the installation rather than this organization, so it is not issued,
             revoked, disabled or reset through an endpoint scoped to one — in
             either direction. `POST /v1/users` has always refused to *set* it
             here for the same reason.

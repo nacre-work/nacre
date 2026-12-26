@@ -13,8 +13,10 @@ change to an organization's configuration; every reindex start; every denial.
 `NACRE_AUDIT_QUERY_TEXT=false`, the default — full query text. A query hash is
 stored instead: `detail.query_hash`, `sha256:` and hex, the same shape as
 `documents.content_hash`. That is enough to investigate an incident — *did this
-agent run this query, and how often* is a comparison of hashes — and not enough
-to leak what was searched for through the journal itself.
+agent run this query, and how often* is a comparison of hashes — and it does not
+put the words in the journal. It is not secrecy: the hash is unkeyed, so
+somebody reading the log can test a guess against it, and a short or
+predictable query is recovered that way.
 
 With the flag on, `detail.query` carries the text as well. The hash is written
 either way and is always of the whole query, so an installation that turns the
@@ -194,6 +196,10 @@ rule 2 in [authz.md](./authz.md) applied to the journal: a platform
 administrator able to read every tenant's document-access log has exactly the
 access the permission model spends its whole effort denying, obtained through
 the record that exists to prove they did not have it.
+
+A request that failed with an error is recorded under its path rather than an
+action name, and the paths under `/v1/documents`, `/v1/search`, `/v1/jobs` and
+`/v1/uploads` are withheld from the administrative view with the rest.
 
 It is not a request parameter. A caller cannot widen their own view by omitting
 one, which is the shape the bug would take if it were.
