@@ -138,8 +138,12 @@ NACRE_EMA_ENABLED=false                # ID-JAG, commercial module; its trusted 
 # tools at all, and never needs the relay's password — the chart hands it that
 # one variable and nothing else. Unset everywhere, the notification tools are
 # not offered and nothing is sent.
-NACRE_SMTP_URL=                        # smtp:// or smtps://user:pass@host:port
+NACRE_SMTP_URL=                        # smtps://user:pass@host:port, or smtp:// with STARTTLS
 NACRE_MAIL_FROM=                       # the From: address; a relay refuses one it does not own
+# smtp:// requires STARTTLS: a server that does not offer it is sent nothing. A
+# relay that cannot (a local catcher, a sidecar on a private network) is named
+# so, `smtp://mailhog:1025?requireTLS=false`, and what goes to it, including a
+# password and recovery links, travels in the clear. Loopback needs no flag.
 
 NACRE_2FA_KEY=                         # base64 or hex, exactly 32 bytes
 
@@ -685,6 +689,10 @@ and the degradation is logged, which is the opposite of the rule for permissions
 (invariant 3) and deliberately so — a rate limit is availability protection, and
 failing closed would turn a cache restart into an outage. Nothing that decides
 access is ever read from here.
+
+`rediss://` connects over TLS and verifies the certificate against the host
+name; trust a private authority with `NODE_EXTRA_CA_CERTS`. `redis://` is
+plaintext. Any other scheme is refused at startup.
 
 It is not a queue. Indexing work is claimed from Postgres under a lease
 (`NACRE_INDEX_LEASE`), so a Redis loss cannot strand a document.

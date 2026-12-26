@@ -51,6 +51,13 @@ describe('configuration', () => {
     expect(found.join('\n')).toContain('NACRE_REDIS_URL is not set')
   })
 
+  it('refuses a Redis scheme it would speak in plaintext, without printing the URL', () => {
+    const found = problems({ ...COMPLETE, NACRE_REDIS_URL: 'redis-tls://:hunter2@cache:6380' }).join('\n')
+    expect(found).toContain('NACRE_REDIS_URL')
+    expect(found).not.toContain('hunter2')
+    expect(problems({ ...COMPLETE, NACRE_REDIS_URL: 'rediss://:hunter2@cache:6380' })).toEqual([])
+  })
+
   it('no URL or credential gets a silent default', () => {
     for (const key of [
       'NACRE_PG_URL',
