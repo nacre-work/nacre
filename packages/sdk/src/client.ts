@@ -224,6 +224,8 @@ export class NacreClient {
     options.signal?.addEventListener('abort', onAbort, { once: true })
 
     let response: Response
+    let text = ''
+    let bytes: Uint8Array | undefined
     try {
       // No `content-type` for a multipart body: `fetch` writes it with the
       // boundary it chose, and a header set here would name a boundary that
@@ -243,6 +245,13 @@ export class NacreClient {
         ...(options.raw === undefined ? {} : { body: new Uint8Array(options.raw.bytes) }),
         signal: controller.signal,
       })
+      // The body inside the same `try`: a response's headers can arrive at
+      // once and its body never, and the timeout and the caller's signal cover
+      // the request rather than the first half of it.
+      if (response.status !== 204) {
+        if (options.bytes === true && response.ok) bytes = new Uint8Array(await response.arrayBuffer())
+        else text = await response.text()
+      }
     } catch (cause) {
       throw new NacreTransportError(
         options.signal?.aborted === true
@@ -257,15 +266,17 @@ export class NacreClient {
     }
 
     if (response.status === 204) return undefined
-    if (options.bytes === true && response.ok) return new Uint8Array(await response.arrayBuffer())
+    if (bytes !== undefined) return bytes
 
-    const text = await response.text()
+    // An upload ticket is the whole credential for its redemption, and an
+    // error message ends up in logs.
+    const path = options.path.replace(/^\/v1\/uploads\/[^?]+/, '/v1/uploads/{ticket}')
     let parsed: unknown
     try {
       parsed = text.length === 0 ? undefined : JSON.parse(text)
     } catch (cause) {
       throw new NacreTransportError(
-        `${options.method} ${options.path} answered ${response.status} with a body that is not JSON`,
+        `${options.method} ${path} answered ${response.status} with a body that is not JSON`,
         response.status,
         { cause },
       )
@@ -280,7 +291,7 @@ export class NacreClient {
       throw new NacreError(parsed, retryAfterOf(response.headers.get('retry-after')))
     }
     throw new NacreTransportError(
-      `${options.method} ${options.path} answered ${response.status} without a problem document; ` +
+      `${options.method} ${path} answered ${response.status} without a problem document; ` +
         'something between this client and the API answered instead',
       response.status,
     )

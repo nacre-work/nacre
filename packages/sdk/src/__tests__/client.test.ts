@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it, vi } from 'vitest'
@@ -944,5 +946,47 @@ describe('automatic token refresh', () => {
     // the spent token is gone, so a later 401 does not present it a second time
     await expect(nacre.workspaces.list()).rejects.toMatchObject({ status: 401 })
     expect(calls.filter((c) => c.url.endsWith('/v1/auth/refresh'))).toHaveLength(1)
+  })
+})
+
+describe('a body that does not arrive', () => {
+  const headersOnly = async (run: (base: string) => Promise<void>) => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.write('{')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      await run(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  }
+
+  it('is covered by the timeout', async () => {
+    await headersOnly(async (baseUrl) => {
+      const client = new NacreClient({ baseUrl, token: TOKEN, timeoutMs: 200, retries: 1 })
+      await expect(client.me()).rejects.toBeInstanceOf(NacreTransportError)
+    })
+  }, 3000)
+})
+
+describe('an upload ticket', () => {
+  it('is not written into the error a proxy causes', async () => {
+    const { fetchImpl, calls } = stub(
+      new Response('<html>too large</html>', { status: 413 }),
+      json(502, { message: 'bad gateway' }),
+    )
+    const client = new NacreClient({ baseUrl: BASE, token: TOKEN, fetch: fetchImpl })
+
+    for (const _ of [1, 2]) {
+      const error = await client.uploads
+        .send('tkt-secret-value', new Uint8Array([1]), 'text/plain')
+        .catch((e: unknown) => e as Error)
+      expect((error as Error).message).toContain('{ticket}')
+      expect((error as Error).message).not.toContain('tkt-secret-value')
+    }
+    expect(calls[0]?.url).toContain('tkt-secret-value')
   })
 })
