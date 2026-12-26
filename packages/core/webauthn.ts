@@ -464,7 +464,9 @@ export interface Assertion {
  *
  * **The counter is checked and a stuck counter is allowed.** A counter that
  * went backwards is the signal WebAuthn offers for a cloned authenticator, so
- * it is a refusal. A counter that stays at zero is what every platform
+ * it is a refusal — down to zero included, once a count has been seen, or the
+ * clone that reports zero would pass and reset the stored baseline. A counter
+ * that stays at zero is what every platform
  * authenticator — Touch ID, Windows Hello, a passkey in a password manager —
  * actually does, so refusing that would refuse the authenticators most people
  * have.
@@ -496,7 +498,7 @@ export function verifyAssertion(input: AssertionInput): Assertion {
       : createVerify('sha256').update(signed).verify(key, input.signature)
   if (!ok) throw new CborError('the signature does not verify against the stored credential')
 
-  if (authData.signCount !== 0 && authData.signCount <= input.storedSignCount) {
+  if ((authData.signCount !== 0 || input.storedSignCount !== 0) && authData.signCount <= input.storedSignCount) {
     throw new CborError(
       `the signature counter went from ${String(input.storedSignCount)} to ${String(authData.signCount)}, ` +
         'which is what a cloned authenticator looks like',

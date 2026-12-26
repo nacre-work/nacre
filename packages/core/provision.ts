@@ -1,4 +1,4 @@
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 
 import { acrossOrganizations } from './db/client.js'
 import { collectionName, vectorName } from './vector/query.js'
@@ -185,6 +185,33 @@ export async function provisionInPostgres(
     // itself is not covered — it is the tenant registry, not tenant data.
     await client.query('SELECT set_config($1, $2, true)', ['app.current_org', org.id])
 
+    // Before the organization is committed, so a refusal leaves no row behind
+    // holding the name it was refused for.
+    await client.query('SET LOCAL ROLE nacre_worker')
+    await refuseClaimedCollection(client, org.id, collection)
+    await client.query('RESET ROLE')
+
+    // Over an organization that already exists this is a re-run and nothing
+    // else. Without the check, naming somebody else's slug put an `org_admin`
+    // of the caller's choosing into it — committed, before the caller was told
+    // the organization was not new.
+    let others = false
+    if (org.existed) {
+      const { rows: standing } = await client.query<{ mine: boolean; others: boolean }>(
+        `SELECT COALESCE(bool_or(email = $2 AND role IN ('org_admin', 'platform_admin')), false) AS mine,
+                COALESCE(bool_or(email <> $2), false) AS others
+           FROM users WHERE org_id = $1`,
+        [org.id, options.email],
+      )
+      others = standing[0]?.others === true
+      if (standing[0]?.mine !== true && others) {
+        throw new Error(
+          `organization ${options.slug} already exists and ${options.email} is not one of its administrators; ` +
+            'nothing was changed. Add people to it through /v1/users.',
+        )
+      }
+    }
+
     const { rows: users } = await client.query<{ id: string; password_set: boolean }>(
       // The password is set only when this call generated one — provisioning
       // over an existing organization must not silently reset the
@@ -201,7 +228,10 @@ export async function provisionInPostgres(
          SET email = EXCLUDED.email,
              password_hash = COALESCE(users.password_hash, EXCLUDED.password_hash)
        RETURNING id, ($3 IS NOT NULL AND password_hash IS NOT DISTINCT FROM $3) AS password_set`,
-      [org.id, options.email, options.passwordHash ?? null],
+      // In an organization other people are already in, no password is set:
+      // an account with none signs in some other way, and giving it one here
+      // would hand that account to whoever ran this.
+      [org.id, options.email, others ? null : (options.passwordHash ?? null)],
     )
     const userId = users[0]?.id
     if (userId === undefined) throw new Error('the user insert returned no row')
@@ -369,26 +399,44 @@ export async function assertCollectionUnclaimed(
   orgId: string,
   collection: string,
 ): Promise<void> {
-  await acrossOrganizations(pool, async (client) => {
-    const { rows: owners } = await client.query<{ id: string }>(
-      'SELECT id FROM organizations WHERE vector_collection = $1 AND id <> $2',
-      [collection, orgId],
+  await acrossOrganizations(pool, (client) => refuseClaimedCollection(client, orgId, collection))
+}
+
+async function refuseClaimedCollection(client: PoolClient, orgId: string, collection: string): Promise<void> {
+  const { rows: owners } = await client.query<{ id: string }>(
+    'SELECT id FROM organizations WHERE vector_collection = $1 AND id <> $2',
+    [collection, orgId],
+  )
+  if (owners.length > 0) {
+    throw new Error(
+      `refusing to act on ${collection}: organization ${owners[0]!.id} already has it as vector_collection`,
     )
-    if (owners.length > 0) {
-      throw new Error(
-        `refusing to act on ${collection}: organization ${owners[0]!.id} already has it as vector_collection`,
-      )
-    }
-    const { rows: retirees } = await client.query<{ org_id: string }>(
-      'SELECT org_id FROM retired_collections WHERE name = $1 AND org_id <> $2',
-      [collection, orgId],
+  }
+  const { rows: retirees } = await client.query<{ org_id: string }>(
+    'SELECT org_id FROM retired_collections WHERE name = $1 AND org_id <> $2',
+    [collection, orgId],
+  )
+  if (retirees.length > 0) {
+    throw new Error(
+      `refusing to act on ${collection}: organization ${retirees[0]!.org_id} retired it and the collector may still reclaim it`,
     )
-    if (retirees.length > 0) {
-      throw new Error(
-        `refusing to act on ${collection}: organization ${retirees[0]!.org_id} retired it and the collector may still reclaim it`,
-      )
-    }
-  })
+  }
+  // A copy in flight writes to a name that is in neither table until it
+  // finishes: the live collection's name plus the slot it is adding.
+  const { rows: copying } = await client.query<{ org_id: string }>(
+    `SELECT o.id AS org_id
+       FROM layers l JOIN organizations o ON o.id = l.org_id
+      WHERE l.reindex_state ->> 'status' = 'running'
+        AND l.reindex_state ->> 'phase' = 'copying'
+        AND o.vector_collection || '_' || (l.reindex_state ->> 'shadow_vector') = $1
+        AND o.id <> $2`,
+    [collection, orgId],
+  )
+  if (copying.length > 0) {
+    throw new Error(
+      `refusing to act on ${collection}: organization ${copying[0]!.org_id} is copying its collection into it`,
+    )
+  }
 }
 
 /**
