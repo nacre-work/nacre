@@ -103,3 +103,26 @@ describe('pruneOnce', () => {
     expect(swept.clients).toBe(9)
   })
 })
+
+describe('a backlog larger than one batch', () => {
+  it('is taken in the same pass', async () => {
+    let left = 25
+    const none = async () => 0
+    const result = await pruneOnce(
+      {
+        tokens: none,
+        audit: async (_days: number, limit: number) => {
+          const taken = Math.min(limit, left)
+          left -= taken
+          return taken
+        },
+        proposals: none,
+        clients: none,
+        onError: () => {},
+      },
+      10,
+      90,
+    )
+    expect(result.audit).toBe(25)
+  })
+})

@@ -160,6 +160,7 @@ const NON_GLOBAL_V6 = (() => {
   const v6: readonly [string, number][] = [
     ['::', 96], // unspecified, loopback, and IPv4-compatible (decoded above)
     ['::ffff:0:0', 96], // IPv4-mapped (decoded above; here if decoding is ever skipped)
+    ['::ffff:0:0:0', 96], // IPv4-translated, which a stateless translator delivers to the embedded address
     ['64:ff9b:1::', 48], // local-use NAT64
     ['100::', 64], // discard-only
     ['2001::', 23], // IETF protocol assignments, Teredo among them

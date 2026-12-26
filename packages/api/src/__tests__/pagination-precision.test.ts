@@ -5,7 +5,8 @@ import type { Pool } from 'pg'
 
 import { createPool } from '@nacre.work/core'
 
-import { PostgresLayers, PostgresWorkspaces } from '../adapters.js'
+
+import { PostgresAudit, PostgresAuditReader, PostgresLayers, PostgresWorkspaces } from '../adapters.js'
 import { PostgresServiceAccounts } from '../service-keys.js'
 import type { AuthContext } from '../auth.js'
 import type { Page, Position } from '../pagination.js'
@@ -224,4 +225,19 @@ when('a cursor built from a truncated timestamp', () => {
     expect(new Set(seen).size).toBe(seen.length)
     expect(new Set(seen)).toEqual(new Set(accountIds))
   })
+
+  it('a failed document request is not on the administrative view under its path', async () => {
+    const audit = new PostgresAudit(pool, APP_ROLE)
+    const event = { orgId: ORG, actor: `user:${USER}`, result: 'error' as const, detail: {}, requestId: randomUUID() }
+    await audit.write({ ...event, action: `/v1/documents/${randomUUID()}` })
+    await audit.write({ ...event, action: '/v1/layers' })
+    const page = await new PostgresAuditReader(pool, APP_ROLE).read(
+      { ...auth, role: 'platform_admin' },
+      { administrativeOnly: true },
+      { limit: 50, after: undefined },
+    )
+    expect(page.items.map((r) => r.action).filter((a) => a.startsWith('/'))).toEqual(['/v1/layers'])
+  })
+
 })
+

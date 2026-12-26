@@ -3222,6 +3222,9 @@ export class PostgresAuditReader implements AuditReader {
     if (query.surface !== undefined) where.push(`surface = ${bind(query.surface)}`)
     if (query.administrativeOnly === true) {
       where.push(`action <> ALL(${bind(PostgresAuditReader.DOCUMENT_ACCESS)}::text[])`)
+      // A request that failed is recorded under its path, and a path under
+      // these names the document or the job it was about.
+      where.push(`action NOT LIKE ALL(ARRAY['/v1/documents%', '/v1/search%', '/v1/jobs%', '/v1/uploads%'])`)
     }
     return where
   }

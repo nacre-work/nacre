@@ -129,7 +129,11 @@ export function skillReview(files: Readonly<Record<string, string>>): McpProposa
   let total = 0
   for (const path of paths) total += (files[path] as string).length
   if (total > SKILL_REVIEW_CHARS) return undefined
-  return paths.map((path) => ({ label: path, value: files[path] as string, text: true }))
+  // Invisible and direction-changing characters are written out, or the person
+  // approves text they cannot see. The stored file is not changed.
+  const shown = (value: string): string =>
+    value.replace(/\p{Cf}/gu, (c) => `⟨U+${(c.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, '0')}⟩`)
+  return paths.map((path) => ({ label: shown(path), value: shown(files[path] as string), text: true }))
 }
 
 const tooLongToReview = (what: string): string =>
