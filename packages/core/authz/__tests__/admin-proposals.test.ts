@@ -374,6 +374,34 @@ when('adversarial · a change on the administrative MCP waits for a person', () 
     expect(back.details.find((d) => d.text === true && d.label === 'SKILL.md')?.value).toBe(body)
   })
 
+  it('a proposal that lifts a deny says access widens, through a parent group too', async () => {
+    const tag = randomBytes(4).toString('hex')
+    const { rows: groups } = await pool.query<{ id: string }>(
+      `INSERT INTO groups (org_id, name) VALUES ($1, $2), ($1, $3) RETURNING id`,
+      [ORG, `outer-${tag}`, `inner-${tag}`],
+    )
+    const [outer, inner] = groups.map((g) => g.id) as [string, string]
+    await pool.query(`INSERT INTO group_members (org_id, group_id, member_group) VALUES ($1,$2,$3)`, [ORG, outer, inner])
+    await pool.query(`INSERT INTO group_members (org_id, group_id, member_user) VALUES ($1,$2,$3)`, [ORG, inner, MEMBER])
+    await pool.query(
+      `INSERT INTO grants (org_id, principal_type, principal_id, scope_type, scope_id, permission, effect, source)
+       VALUES ($1,'group',$2,'layer',$3,'read','deny','manual')`,
+      [ORG, outer, LAYER],
+    )
+    const writes = coreAdminWrites(writePorts)
+    const call = { auth: as(ADMIN, 'org_admin'), requestId: randomBytes(8).toString('hex') }
+    const summary = async (name: string, args: Record<string, unknown>) =>
+      (await writes.find((t) => t.name === name)!.propose(call, args)).summary
+
+    expect(await summary('delete_group', { group: `inner-${tag}` })).toContain('access WIDENS')
+    expect(await summary('remove_group_member', { group: `inner-${tag}`, person: 'member@ap.test' })).toContain(
+      'access WIDENS',
+    )
+    await pool.query('DELETE FROM grants WHERE org_id = $1 AND principal_id = $2', [ORG, outer])
+    expect(await summary('delete_group', { group: `inner-${tag}` })).not.toContain('WIDENS')
+    await pool.query('DELETE FROM groups WHERE org_id = $1 AND id = ANY($2::uuid[])', [ORG, [outer, inner]])
+  })
+
   it("a decided proposal goes at the access log's horizon, and one still waiting never does", async () => {
     // The access log is pruned at NACRE_AUDIT_RETENTION_DAYS and carries the
     // record of every proposal, so a proposal kept past it is a second, longer

@@ -9,7 +9,9 @@ import {
   ConfigError,
   createPool,
   endpointReason,
+  boundedJson,
   egressFetch,
+  embeddingResponseLimit,
   embedInBatches,
   endpointOrigin,
   endpointUrl,
@@ -287,8 +289,14 @@ async function main(): Promise<void> {
     if (cached !== undefined) return cached
 
     const { rows } = await acrossOrganizations(pool, (client) =>
-      client.query<{ endpoint: string; model: string; name: string; operator_endpoints: string[] }>(
-        `SELECT endpoint, model, name,
+      client.query<{
+        endpoint: string
+        model: string
+        name: string
+        dimensions: number
+        operator_endpoints: string[]
+      }>(
+        `SELECT endpoint, model, name, dimensions,
                 ARRAY(SELECT g.endpoint FROM embedding_providers g WHERE g.org_id IS NULL)
                   AS operator_endpoints
            FROM embedding_providers WHERE id = $1`,
@@ -362,7 +370,10 @@ async function main(): Promise<void> {
           await endpointReason(response),
         )
       }
-      const body = (await response.json()) as {
+      const body = (await boundedJson(
+        response,
+        embeddingResponseLimit(texts.length, provider.dimensions),
+      )) as {
         data?: { embedding?: number[]; index?: number }[]
       }
       // By `index` where the endpoint sends one, never by arrival: the

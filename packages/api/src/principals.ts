@@ -1,4 +1,5 @@
 import { generatePassword, hashPassword, withOrg } from '@nacre.work/core'
+import { spendResetTokens } from './reset-tokens.js'
 import type { Pool, PoolClient } from 'pg'
 
 import type { AuthContext } from './auth.js'
@@ -488,6 +489,8 @@ export class PostgresUsers implements Users {
         // when the account is enabled again. Connected applications are only
         // suspended, which `disabled_at` does by itself.
         if (disabled) await revokeRefreshTokens(client, auth.orgId, id)
+        // Refused at redemption while disabled, and live again on re-enabling.
+        if (disabled) await spendResetTokens(client, auth.orgId, id)
         return (rowCount ?? 0) > 0 ? 'updated' : 'no-user'
       },
     ))
@@ -514,6 +517,7 @@ export class PostgresUsers implements Users {
         [auth.orgId, id, passwordHash],
       )
       if ((rowCount ?? 0) === 0) return 'no-user'
+      await spendResetTokens(client, auth.orgId, id)
       // Sessions and connected applications alike, the same call
       // Login.changePassword and password recovery both make: rotating a
       // credential somebody else holds has to end what they did with it.

@@ -18,6 +18,13 @@ import type { MetadataValue } from './authz/filter.js'
  */
 
 /** Keys per document. */
+/**
+ * The whole object, serialized. The per-field bounds multiply to about 260 KB,
+ * and the object is copied onto every point of the document in a vector store
+ * every organization shares.
+ */
+export const MAX_METADATA_BYTES = 8 * 1024
+
 export const MAX_METADATA_KEYS = 32
 export const MAX_METADATA_KEY_LENGTH = 64
 /** A string value, and every string inside a list value. */
@@ -52,6 +59,8 @@ function checkScalar(key: string, value: unknown): string | number | boolean {
         `metadata value for '${key}' is over ${MAX_METADATA_VALUE_LENGTH} characters`,
       )
     }
+    // `jsonb` refuses it, after the bytes have already been stored.
+    if (value.includes('\u0000')) throw new MetadataError(`metadata value for '${key}' contains U+0000`)
     return value
   }
   if (typeof value === 'number') {
@@ -115,6 +124,11 @@ export function parseMetadata(raw: unknown, what = 'metadata'): Metadata {
     } else {
       out[key] = checkScalar(key, value)
     }
+  }
+
+  // Not of `filters`: a restriction is never stored.
+  if (what === 'metadata' && Buffer.byteLength(JSON.stringify(out), 'utf8') > MAX_METADATA_BYTES) {
+    throw new MetadataError(`'${what}' is over ${MAX_METADATA_BYTES} bytes as JSON`)
   }
 
   return out

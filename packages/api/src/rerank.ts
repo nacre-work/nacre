@@ -43,7 +43,7 @@
  * line rather than a silent fallback.
  */
 
-import { endpointReason, endpointUrl, modelEndpointRefused } from '@nacre.work/core'
+import { boundedJson, endpointReason, endpointUrl, modelEndpointRefused, rerankResponseLimit } from '@nacre.work/core'
 
 export interface Reranker {
   /**
@@ -95,7 +95,7 @@ export class HttpReranker implements Reranker {
       throw modelEndpointRefused('reranker', at, response.status, await endpointReason(response))
     }
 
-    const body = (await response.json()) as unknown
+    const body = await boundedJson(response, rerankResponseLimit(texts))
     if (!Array.isArray(body)) throw new Error('the reranker did not answer with a list')
 
     const scores = new Array<number>(texts.length).fill(Number.NEGATIVE_INFINITY)

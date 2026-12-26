@@ -6,6 +6,7 @@ import type { Pool } from 'pg'
 
 import { MAX_UNSCOPED_ORG_SCAN } from './login.js'
 import { passwordChangedMessage, passwordResetMessage } from './messages.js'
+import { spendResetTokens } from './reset-tokens.js'
 
 /**
  * Recovering a password, by email, without a `psql` session.
@@ -198,6 +199,7 @@ export class PasswordRecovery {
         if (person === undefined || person.disabled_at !== null || person.shared) return undefined
 
         await client.query('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, hash])
+        await spendResetTokens(client, orgId, userId)
 
         // Every other session ends, and every application acting as this
         // person is disconnected. A reset is what somebody does when they think

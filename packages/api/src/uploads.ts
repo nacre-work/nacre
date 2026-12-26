@@ -70,6 +70,9 @@ export interface UploadTicketStore {
   redeem(id: string): Promise<UploadTicket | undefined>
 }
 
+/** A title, an external id, 8 KiB of metadata and the caller, several times over. */
+export const MAX_TICKET_CHARS = 256 * 1024
+
 const KEY = 'upload:'
 
 /** The store, over the same Redis the rate limiter and the idempotency cache use. */
@@ -81,10 +84,13 @@ export class RedisUploadTickets implements UploadTicketStore {
     // `NX` so a collision — which 256 bits makes a theoretical concern and
     // not a practical one — refuses rather than overwrites somebody else's
     // ticket.
+    // Its fields are bounded by the callers; this is what holds the next one.
+    const stored = JSON.stringify(ticket)
+    if (stored.length > MAX_TICKET_CHARS) throw new Error('the upload ticket is too large to store')
     const reply = await this.redis.command(
       'SET',
       `${KEY}${id}`,
-      JSON.stringify(ticket),
+      stored,
       'EX',
       String(TICKET_TTL_SECONDS),
       'NX',

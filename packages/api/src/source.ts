@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
+import { isIP } from 'node:net'
 
 /**
  * Which client a request came from, for the one limit that cannot be keyed on
@@ -90,27 +91,23 @@ export function clientSource(req: IncomingMessage, options: SourceOptions): stri
  * different buckets depending on whether the listener is dual-stack.
  */
 function normalize(address: string): string {
+  // Some load balancers append the source port, which is new on every
+  // connection: `1.2.3.4:5678`, or `[::1]:5678`.
+  const hostOnly = /^\[([^\]]*)\](?::\d+)?$/.exec(address)?.[1] ?? /^([\d.]+):\d+$/.exec(address)?.[1] ?? address
   // The zone index (`%eth0`) is link-local routing information, not part of the
   // address, and it is never the same between two hosts.
-  const bare = (address.split('%')[0] ?? address).toLowerCase()
+  const bare = (hostOnly.split('%')[0] ?? hostOnly).toLowerCase()
   const mapped = bare.startsWith('::ffff:') ? bare.slice('::ffff:'.length) : bare
-  // IPv4, or something with no colons in it at all — which is what a forged
-  // header usually is. Bounded on the way out for the same reason the
-  // unparseable IPv6 path is: with `trustProxy` set this string came from a
-  // request header. Returning it raw is how an unauthenticated caller writes a
-  // key of any length it likes.
-  if (!mapped.includes(':')) return bounded(mapped)
+  const family = isIP(mapped)
+  // Not an address, which is what a forged header usually is. With
+  // `trustProxy` set this string came from a request header on an
+  // unauthenticated request, so it becomes a key of bounded length: returning
+  // it raw is how a caller writes a key of any length it likes.
+  if (family === 0) return bounded(mapped)
+  if (family === 4) return mapped
 
   const groups = expand(mapped)
-  // Unparseable. Kept as its own key rather than guessed at — inventing a
-  // prefix for something that is not an address would merge unrelated clients —
-  // but bounded first, which matters once `trustProxy` is set: from that point
-  // the value comes from a header, on an unauthenticated request, and an
-  // unbounded string from there must not become a Redis key. A megabyte of
-  // `X-Forwarded-For` is a cheap way to fill somebody's cache.
-  if (groups === undefined) return bounded(mapped)
-
-  return `${groups.slice(0, 4).join(':')}::/64`
+  return groups === undefined ? bounded(mapped) : `${groups.slice(0, 4).join(':')}::/64`
 }
 
 /** 45 characters is the longest an address can be. Past that it is not one. */

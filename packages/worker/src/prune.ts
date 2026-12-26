@@ -47,6 +47,20 @@ export interface PruneResult {
   readonly failed: number
 }
 
+/** Batches per pass: two million rows an hour, and a pass that still ends. */
+export const PRUNE_ROUNDS = 1000
+
+/** Again while a batch comes back full, or a backlog grows faster than it goes. */
+async function drain(once: () => Promise<number>, batch: number): Promise<number> {
+  let total = 0
+  for (let round = 0; round < PRUNE_ROUNDS; round++) {
+    const removed = await once()
+    total += removed
+    if (removed < batch) break
+  }
+  return total
+}
+
 export async function pruneOnce(
   ports: PrunePorts,
   batch: number,
@@ -61,28 +75,28 @@ export async function pruneOnce(
   let failed = 0
 
   try {
-    tokens = await ports.tokens(batch)
+    tokens = await drain(() => ports.tokens(batch), batch)
   } catch (error) {
     failed++
     ports.onError('tokens', error)
   }
 
   try {
-    audit = await ports.audit(retentionDays, batch)
+    audit = await drain(() => ports.audit(retentionDays, batch), batch)
   } catch (error) {
     failed++
     ports.onError('audit', error)
   }
 
   try {
-    proposals = await ports.proposals(retentionDays, batch)
+    proposals = await drain(() => ports.proposals(retentionDays, batch), batch)
   } catch (error) {
     failed++
     ports.onError('proposals', error)
   }
 
   try {
-    clients = await ports.clients(batch)
+    clients = await drain(() => ports.clients(batch), batch)
   } catch (error) {
     failed++
     ports.onError('clients', error)

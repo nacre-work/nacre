@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual } from 'node:crypto'
 
+import { spendResetTokens } from './reset-tokens.js'
 import {
   admitSignIn,
   hashPassword,
@@ -674,6 +675,7 @@ export class Login {
           [orgId, userId, hash, row.password_hash],
         )
         if (rowCount !== 1) return undefined
+        await spendResetTokens(client, orgId, userId)
         // Every one, and before the new pair is inserted so the pair this
         // returns is not revoked by the statement that ends the old sessions.
         await endAccessOnPasswordChange(client, orgId, userId, { type: 'user', id: userId })

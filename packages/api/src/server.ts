@@ -55,6 +55,9 @@ import {
   writeSkillZip,
   type SkillFiles,
   namesAdminResource,
+  canonicalId,
+  documentNameProblem,
+  MAX_QUERY_LENGTH,
 } from '@nacre.work/core'
 
 import {
@@ -2753,7 +2756,9 @@ function pathMatch(pattern: RegExp, instance: string): RegExpExecArray | null {
   try {
     for (let i = 1; i < matched.length; i += 1) {
       const raw = matched[i]
-      if (raw !== undefined) matched[i] = decodeURIComponent(raw)
+      // Ids in their one spelling, so the deny list, the index and the access
+      // log all see the id the database returns. See `canonicalId`.
+      if (raw !== undefined) matched[i] = canonicalId(decodeURIComponent(raw))
     }
     return matched
   } catch {
@@ -3531,6 +3536,15 @@ async function mintTicket(
       return
     }
   }
+  const nameProblem = documentNameProblem(
+    body_.external_id as string | undefined,
+    body_.title as string | undefined,
+  )
+  if (nameProblem !== undefined) {
+    const problem = badRequest(instance, requestId, nameProblem)
+    send(res, problem.status, problem.toJSON(), requestId)
+    return
+  }
   // Validated now, so a ticket never carries tags the upload would refuse
   // minutes later with nobody there to read the refusal.
   let metadata
@@ -3654,6 +3668,9 @@ async function redeemTicket(
     send(res, problem.status, problem.toJSON(), requestId)
     return
   }
+  // This route returns before the request path attributes a connection, so a
+  // document sent through an application's ticket was journalled without it.
+  if (acting.delegation !== undefined) setAuditClient(connectionClient(acting.delegation.id))
 
   // The ticket is spent whatever happens below. A refusal is the caller's to
   // read and a fresh ticket is one request away; a ticket that survived its
@@ -3738,8 +3755,10 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
   // that route off the public origin, so a backslash anywhere in the raw
   // request-target is refused here, before any pathname this process
   // derives can disagree with what an edge in front of it saw.
-  if ((req.url ?? '').includes('\\')) {
-    const problem = badRequest(req.url ?? '/', requestId, 'The request path may not contain a backslash.')
+  // `//v1/metrics` is the same case in another spelling: an edge that merges
+  // slashes matches `/v1/`, and `URL` reads `v1` as a host and routes `/metrics`.
+  if ((req.url ?? '').includes('\\') || (req.url ?? '').startsWith('//')) {
+    const problem = badRequest(req.url ?? '/', requestId, 'The request path may not contain a backslash or begin with two slashes.')
     send(res, problem.status, problem.toJSON(), requestId)
     return
   }
@@ -4417,7 +4436,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
           : (await options.users.isShared(who.orgId, who.userId))
             ? undefined
             : who
-      if (enrolling !== undefined) {
+      // And only for an account that has no factor. A mandate to enrol is for
+      // somebody without one; a password change reaches it without proving the
+      // factor an account already holds, which would let a stolen session add
+      // its own beside it.
+      if (
+        enrolling !== undefined &&
+        !(await options.secondFactors.required(enrolling.orgId, enrolling.userId))
+      ) {
         const who = enrolling
         const login = options.login
         const factors = options.secondFactors
@@ -4511,23 +4537,6 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
     return
   }
 
-  // T2. Before routing, before validation: a request that names an organization
-  // is not a malformed request, it is an attempt to act as another tenant.
-  const override = rejectTenantOverride(body, url.searchParams, req.headers, instance, requestId)
-  if (override !== undefined) {
-    await options.audit.write({
-      orgId: auth.orgId,
-      actor: `${auth.principal.type}:${auth.principal.id}`,
-      action: 'tenant_override_attempt',
-      result: 'deny',
-      target: { path: instance },
-      detail: {},
-      requestId,
-    })
-    send(res, override.status, override.toJSON(), requestId)
-    return
-  }
-
   // Rate limiting, after the token is verified and before any work is done.
   //
   // After verification because every limit is counted against something the
@@ -4576,6 +4585,24 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
       send(res, problem.status, problem.toJSON(), requestId, rateHeaders)
       return
     }
+  }
+
+  // T2. Before routing, before validation — and after the limit, or each refused
+  // request writes a journal row that nothing bounds: a request that names an organization
+  // is not a malformed request, it is an attempt to act as another tenant.
+  const override = rejectTenantOverride(body, url.searchParams, req.headers, instance, requestId)
+  if (override !== undefined) {
+    await options.audit.write({
+      orgId: auth.orgId,
+      actor: `${auth.principal.type}:${auth.principal.id}`,
+      action: 'tenant_override_attempt',
+      result: 'deny',
+      target: { path: instance },
+      detail: {},
+      requestId,
+    })
+    send(res, override.status, override.toJSON(), requestId)
+    return
   }
 
   // Idempotency-Key, for the unsafe methods that are not already idempotent.
@@ -4653,6 +4680,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
       const query = request.query
       if (typeof query !== 'string' || query.length === 0) {
         const problem = badRequest(instance, requestId, "'query' is required.")
+        send(res, problem.status, problem.toJSON(), requestId)
+        return
+      }
+      if (query.length > MAX_QUERY_LENGTH) {
+        const problem = badRequest(instance, requestId, `'query' must be at most ${String(MAX_QUERY_LENGTH)} characters.`)
         send(res, problem.status, problem.toJSON(), requestId)
         return
       }
@@ -7386,6 +7418,32 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
     const passwordMatch = pathMatch(/^\/v1\/users\/([^/]+)\/password$/, instance)
     if (req.method === 'POST' && passwordMatch && options.users !== undefined) {
       const id = passwordMatch[1] as string
+      // An application acting for somebody may not take their account: the
+      // password this returns signs in with no ceiling and outlives the
+      // connection. Changing your own is `POST /v1/me/password`, which a
+      // delegation does not have either.
+      if (auth.delegation !== undefined && canonicalId(id) === canonicalId(auth.principal.id)) {
+        await options.audit.write({
+          orgId: auth.orgId,
+          actor: `${auth.principal.type}:${auth.principal.id}`,
+          action: 'reset_password',
+          result: 'deny',
+          target: { user_id: id },
+          detail: { reason: 'own password through a delegation' },
+          requestId,
+        })
+        const problem = new Problem({
+          type: 'https://nacre.work/errors/forbidden',
+          title: 'Forbidden',
+          status: 403,
+          detail: 'A connected application cannot reset the password of the person it acts for.',
+          instance,
+          requestId,
+        })
+        send(res, problem.status, problem.toJSON(), requestId)
+        return
+      }
+
       const reset = await options.users.resetPassword(auth, id)
       const refused = typeof reset === 'string' ? reset : undefined
 

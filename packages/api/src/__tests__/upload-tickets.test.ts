@@ -4,6 +4,7 @@ import type { Server } from 'node:http'
 import { SignJWT } from 'jose'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
+import { auditClient } from '@nacre.work/core'
 import { createApi, type AuditEvent, type IngestRequest, type UploadTicket, type UploadTicketStore } from '../index.js'
 
 /**
@@ -49,6 +50,7 @@ let connectionLive = true
 let lastAuth: UploadTicket['auth'] | undefined
 let accountLive = true
 const audited: AuditEvent[] = []
+const clients: (string | undefined)[] = []
 const store = new MapTickets()
 
 const token = async (role: 'org_admin' | 'member' = 'org_admin') =>
@@ -105,7 +107,13 @@ describe('upload tickets', () => {
       uploads: store,
       uploadBaseUrl: 'https://api.example.test',
       objectStorage: true,
-      audit: { write: async (event) => void audited.push(event) },
+      audit: {
+        write: async (event) => {
+          // As the real writer does: the connection is the request's, not the event's.
+          clients.push(auditClient())
+          audited.push(event)
+        },
+      },
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -123,6 +131,26 @@ describe('upload tickets', () => {
     store.down = false
     store.tickets.clear()
     audited.length = 0
+  })
+
+  it('keeps an unbounded name, or metadata, out of the shared store', async () => {
+    for (const body of [
+      { layer: 'contracts', title: 't'.repeat(100_000) },
+      { layer: 'contracts', external_id: 'e'.repeat(100_000) },
+      { layer: 'contracts', metadata: Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`k${String(i)}`, new Array(32).fill('v'.repeat(256))])) },
+    ]) {
+      expect((await mint(body)).status).toBe(400)
+    }
+    expect(store.tickets.size).toBe(0)
+  })
+
+  it('refuses a search query no model was going to read', async () => {
+    const res = await fetch(`${base}/v1/search`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${await token()}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'q '.repeat(5000) }),
+    })
+    expect(res.status).toBe(400)
   })
 
   it('mints a descriptor on write, and the document arrives as the minter', async () => {
@@ -199,6 +227,11 @@ describe('upload tickets', () => {
     expect(queued?.asPrincipal).toBe('user:alice')
     expect(lastAuth?.delegation?.layers).toEqual([{ id: 'L1' }])
     expect((await redeem(stored(agent), 'two', 'text/plain')).status).toBe(202)
+
+    // Attributed to the connection, although no credential came with the bytes.
+    clients.length = 0
+    await redeem(stored(delegated), 'again', 'text/plain')
+    expect(clients).toContain('connection:conn-1')
 
     connectionLive = false
     accountLive = false

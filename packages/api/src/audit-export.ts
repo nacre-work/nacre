@@ -170,7 +170,10 @@ function csvCell(value: unknown): string {
         ? JSON.stringify(value)
         : String(value)
 
-  const guarded = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
+  // A spreadsheet whose list separator is `;` starts a cell in the middle of
+  // this one, so what follows a `;` or a tab is guarded too.
+  const inner = raw.replace(/([;\t])(?=[=+\-@])/g, "$1'")
+  const guarded = /^[=+\-@\t\r]/.test(inner) ? `'${inner}` : inner
   return /[",\n\r]/.test(guarded) ? `"${guarded.replace(/"/g, '""')}"` : guarded
 }
 

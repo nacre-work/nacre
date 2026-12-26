@@ -198,6 +198,10 @@ jobs:
       - run: pnpm lint:trailing-strip
       - run: pnpm lint:tenant-scope
       - run: pnpm lint:embed-egress
+      - run: pnpm lint:bounded-response
+      - run: pnpm lint:audit-bounds
+      - run: pnpm lint:id-case
+      - run: pnpm lint:reset-tokens
       - run: pnpm lint:password
       - run: pnpm lint:me-credentials
       - run: pnpm lint:collection-config

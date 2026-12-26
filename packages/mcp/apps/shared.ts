@@ -21,6 +21,7 @@
  * colours here carry meaning rather than mood.
  */
 import { App, applyDocumentTheme } from '@modelcontextprotocol/ext-apps'
+import { revealHidden } from '../../admin/src/skillfiles.js'
 
 export const STYLE = `
   /* The palette and the faces are the brand mirror, inlined by the build.
@@ -106,6 +107,18 @@ export const STYLE = `
   /* ─── Tables ─────────────────────────────────────────────────────── */
   .table-wrap { overflow-x: auto; }
   /* Prose after a table is about the table: a gap, so it does not read as its last row. */
+  .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 14px; font-size: 13.5px; }
+  .facts dt { font-family: var(--n-font-mono); font-size: 12px; color: var(--n-text-muted); text-transform: uppercase; letter-spacing: 0.04em; padding-top: 2px; }
+  .facts dd { margin: 0; overflow-wrap: break-word; min-width: 0; }
+  /* A file's whole text — a skill proposal's. The path is a heading across the
+     row rather than an uppercase label, and the text keeps its line breaks in a
+     box that scrolls, so the panel stays one height whatever the file. */
+  .facts dt.path { grid-column: 1 / -1; text-transform: none; letter-spacing: 0; color: var(--n-text); padding-top: 6px; }
+  .facts dd.text {
+    grid-column: 1 / -1; white-space: pre-wrap; font-family: var(--n-font-mono); font-size: 12.5px; line-height: 1.5;
+    max-height: 22em; overflow: auto; padding: 10px 12px; border: 1px solid var(--n-border-color); border-radius: var(--n-radius);
+    background: var(--n-surface-sunk);
+  }
   .table-wrap + .facts-line { margin-top: 8px; }
   .table { width: 100%; border-collapse: collapse; background: var(--n-surface); border: 1px solid var(--n-border-color); border-radius: var(--n-radius); }
   .table th, .table td { padding: 8px 12px; text-align: left; vertical-align: top; }
@@ -234,6 +247,20 @@ export async function callWithMeta(
   return { ok: true, value, meta: (result._meta ?? {}) as Record<string, unknown> }
 }
 
+export interface ProposalFact {
+  readonly label: string
+  readonly value: string
+  readonly text?: boolean
+}
+
+/** A proposal's details, drawn the same way wherever a person approves it. */
+export function factNodes(details: readonly ProposalFact[]): HTMLElement[] {
+  return details.flatMap((fact) => [
+    el('dt', fact.text === true ? { class: 'path' } : {}, revealHidden(fact.label)),
+    el('dd', fact.text === true ? { class: 'text' } : {}, revealHidden(fact.value)),
+  ])
+}
+
 /**
  * A change proposed from inside a panel, decided in the same place.
  *
@@ -256,9 +283,12 @@ export async function proposeHere(
     status(host, answer.message, 'error')
     return 'refused'
   }
-  const proposed = (answer.value ?? {}) as { proposed?: string }
+  const proposed = (answer.value ?? {}) as { proposed?: string; details?: readonly ProposalFact[] }
   const meta = answer.meta['nacre/proposal'] as { id?: string; key?: string } | undefined
   const box = el('div', { class: 'confirm' }, el('p', { class: 'what' }, proposed.proposed ?? 'A change is proposed.'))
+  if ((proposed.details ?? []).length > 0) {
+    box.append(el('dl', { class: 'facts' }, ...factNodes(proposed.details ?? [])))
+  }
   host.append(box)
   if (typeof meta?.id !== 'string' || typeof meta.key !== 'string') {
     box.append(el('p', { class: 'muted' }, "Nothing has changed. It waits on the console's Proposals screen, where you can apply it."))

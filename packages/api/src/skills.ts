@@ -134,15 +134,25 @@ interface VersionRow {
   created_at_text: string
 }
 
-const projection = (alias = ''): string =>
+/**
+ * `files` as its paths with every body empty, for the listings: a page is up to
+ * two hundred versions of a megabyte each, and they only count the files or
+ * name them.
+ */
+const pathsOnly = (alias: string): string =>
+  `(SELECT coalesce(jsonb_object_agg(path, ''), '{}') FROM jsonb_object_keys(${alias}files) AS path) AS files`
+
+const projection = (alias = '', listing = false): string =>
   ['version', 'files', 'name', 'description', 'has_scripts', 'principal', 'surface', 'connection_id', 'restored_from']
-    .map((column) => `${alias}${column}`)
+    .map((column) => (column === 'files' && listing ? pathsOnly(alias) : `${alias}${column}`))
     .concat(`${alias}created_at::text AS created_at_text`)
     .join(', ')
 
 /** `installation_skill_versions` has no `connection_id`; it reads as NULL. */
 const PROJECTION = projection()
 const INSTALLATION_PROJECTION = PROJECTION.replace('connection_id', 'NULL::uuid AS connection_id')
+const LISTING = projection('', true)
+const INSTALLATION_LISTING = LISTING.replace('connection_id', 'NULL::uuid AS connection_id')
 
 const byAgent = (row: VersionRow): boolean =>
   row.surface !== 'rest' || row.connection_id !== null || row.principal.startsWith('service_account:')
@@ -404,7 +414,7 @@ export class PostgresSkills implements Skills {
         >(
           `SELECT * FROM (
              SELECT DISTINCT ON (v.layer_id) v.layer_id, l.slug, l.created_at::text AS layer_created,
-                    ${projection('v.')}
+                    ${projection('v.', true)}
                FROM skill_versions v
                JOIN layers l ON l.id = v.layer_id AND l.org_id = v.org_id AND l.deleted_at IS NULL
               WHERE v.org_id = $1 AND v.layer_id = ANY($2::uuid[])
@@ -474,12 +484,12 @@ export class PostgresSkills implements Skills {
         const { rows } =
           level.kind === 'installation'
             ? await client.query<VersionRow>(
-                `SELECT ${INSTALLATION_PROJECTION} FROM installation_skill_versions
+                `SELECT ${INSTALLATION_LISTING} FROM installation_skill_versions
                   WHERE ($1::int IS NULL OR version < $1) ORDER BY version DESC LIMIT ${String(page.limit)}`,
                 [before],
               )
             : await client.query<VersionRow>(
-                `SELECT ${PROJECTION} FROM skill_versions
+                `SELECT ${LISTING} FROM skill_versions
                   WHERE org_id = $1 AND layer_id IS NOT DISTINCT FROM $2 AND ($3::int IS NULL OR version < $3)
                   ORDER BY version DESC LIMIT ${String(page.limit)}`,
                 [auth.orgId, level.kind === 'layer' ? level.layerId : null, before],

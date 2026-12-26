@@ -366,6 +366,8 @@ export function adminTools(deps: AdminDeps): AdminRunner {
             permission: g.permission,
             effect: g.effect,
           })),
+          // Said, or two hundred grants read as all of them — denies included.
+          more_grants: issued.nextCursor !== null,
         },
         detail: { group: subject.id },
       }

@@ -30,7 +30,7 @@ components:
       type: object
       required: [query]
       properties:
-        query: { type: string }
+        query: { type: string, maxLength: 8192 }
         layers:
           type: array
           items: { type: string }
@@ -500,7 +500,8 @@ components:
         Keys are lower case letters, digits and underscores — a key becomes a
         payload field name, and the vector store reads `.` as nested access.
         Values are scalars or lists of them; a nested object is refused rather
-        than flattened. At most 32 keys.
+        than flattened. At most 32 keys, and at most 8 KiB as JSON altogether.
+        No value may contain U+0000.
       additionalProperties:
         oneOf:
           - type: string
@@ -514,8 +515,8 @@ components:
       required: [layer]
       properties:
         layer:       { type: string }
-        external_id: { type: string, description: "Fixed at minting. Absent, the redeem's `filename` decides, then a generated id." }
-        title:       { type: string }
+        external_id: { type: string, maxLength: 2048, description: "Fixed at minting. Absent, the redeem's `filename` decides, then a generated id." }
+        title:       { type: string, maxLength: 2048 }
         metadata:
           type: object
           description: The same tags `IngestRequest` takes, validated at minting.
@@ -544,8 +545,8 @@ components:
       required: [layer]
       properties:
         layer:       { type: string }
-        external_id: { type: string, description: Idempotency key }
-        title:       { type: string }
+        external_id: { type: string, maxLength: 2048, description: Idempotency key }
+        title:       { type: string, maxLength: 2048 }
         content:     { type: string }
         url:         { type: string, format: uri }
         metadata:
@@ -1761,8 +1762,8 @@ paths:
                 # same value the JSON body sends as an object.
                 layer:       { type: string }
                 file:        { type: string, format: binary, description: "UTF-8 text, or a binary document whose declared type is in the table (PDF, Office, OpenDocument, EPUB, RTF) and whose bytes carry that family's signature. Any other binary file is refused with 400." }
-                external_id: { type: string, description: "Defaults to the file part's filename." }
-                title:       { type: string }
+                external_id: { type: string, maxLength: 2048, description: "Defaults to the file part's filename." }
+                title:       { type: string, maxLength: 2048 }
                 metadata:    { type: string, description: "A JSON object, as text." }
             encoding:
               file: { contentType: 'text/plain, text/markdown, application/pdf, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.openxmlformats-officedocument.presentationml.presentation, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.oasis.opendocument.text, application/vnd.oasis.opendocument.presentation, application/vnd.oasis.opendocument.spreadsheet, application/epub+zip, application/rtf, application/octet-stream' }
@@ -2139,11 +2140,6 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
-        '429':
-          description: Too many attempts at the current password.
-          content:
-            application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
         '403':
           description: >
             The current password is not correct.
@@ -2158,6 +2154,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '404':
           description: >
             A service account, which has no password, or a delegation, which was
@@ -3215,8 +3212,10 @@ paths:
       description: >
         Requires `read` and not `admin`: that the layer you can search is being
         migrated explains why a result set moved, and hiding it from someone who
-        can already read the layer buys nothing. `404` when the layer has never
-        been reindexed.
+        can already read the layer buys nothing. The recall check's `scores` and
+        `unresolved` are the exception: they name the reference set and are
+        given only to somebody who administers the layer. `404` when the layer
+        has never been reindexed.
       responses:
         '200':
           description: The state.
@@ -4046,8 +4045,10 @@ paths:
             about the organization's state rather than about what they can see.
         '403':
           description: >
-            The target holds `platform_admin`. That role administers the
-            installation rather than this organization, so it is not issued,
+            The caller is a connected application resetting the password of the
+            person it acts for — the new one would sign in with no ceiling and
+            outlive the connection — or the target holds `platform_admin`. That
+            role administers the installation rather than this organization, so it is not issued,
             revoked, disabled or reset through an endpoint scoped to one — in
             either direction. `POST /v1/users` has always refused to *set* it
             here for the same reason.

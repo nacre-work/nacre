@@ -1,7 +1,7 @@
 import type { OrgRole, Permission, Principal } from './types.js'
 import type { AccessPlan, ResolveInput } from './authz/resolve.js'
 import { resolve as builtInResolve } from './authz/resolve.js'
-import { auditClient } from './audit.js'
+import { auditClient, boundAuditEvent } from './audit.js'
 
 /**
  * The points a commercial module plugs into, and the loader that lets one do so
@@ -894,7 +894,11 @@ export function withAuditSinks<T extends AuditWriter>(
       // connection is a fact about the request, and a SIEM reading a
       // delegated read without it has the same hole the table had.
       const client = given.client ?? auditClient()
-      const event = client === undefined || given.client !== undefined ? given : { ...given, client }
+      // Bounded here as well as in the table's writer, or a sink would be the
+      // copy that keeps the whole of an oversized string.
+      const event = boundAuditEvent(
+        client === undefined || given.client !== undefined ? given : { ...given, client },
+      )
       await port.write(event)
       for (const sink of auditSinks()) {
         try {

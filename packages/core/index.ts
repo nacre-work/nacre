@@ -4,6 +4,7 @@ export {
   parseFilters,
   parseMetadata,
   MetadataError,
+  MAX_METADATA_BYTES,
   MAX_METADATA_KEYS,
   MAX_METADATA_KEY_LENGTH,
   MAX_METADATA_LIST,
@@ -120,6 +121,9 @@ export {
 } from './vector/search.js'
 export {
   auditClient,
+  auditText,
+  boundAuditEvent,
+  MAX_AUDIT_STRING,
   connectionClient,
   inAuditScope,
   MAX_AUDITED_QUERY,
@@ -162,6 +166,16 @@ export {
   type AddressResolver,
   type EndpointVerdict,
 } from './egress.js'
+export {
+  BodyTooLarge,
+  boundedJson,
+  embeddingResponseLimit,
+  MAX_REFUSAL_BYTES,
+  readBounded,
+  rerankResponseLimit,
+} from './bounded.js'
+export { canonicalId, includesId } from './ids.js'
+export { documentNameProblem, MAX_EXTERNAL_ID_LENGTH, MAX_QUERY_LENGTH, MAX_TITLE_LENGTH } from './limits.js'
 export { egressFetch, EgressRefused, publicOnlyLookup, type EgressPolicy, type LookupAll } from './egress-fetch.js'
 export { documentKey, S3, S3Error } from './s3.js'
 export type { S3Options } from './s3.js'

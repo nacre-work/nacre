@@ -168,10 +168,25 @@ export class AdminNames {
   counts(
     auth: AuthContext,
     of: { readonly group?: string; readonly layer?: string },
-  ): Promise<{ readonly members: number; readonly grants: number; readonly documents: number }> {
+  ): Promise<{
+    readonly members: number
+    readonly grants: number
+    readonly documents: number
+    /** Deny grants on the group or on any group holding it: what leaving it lifts. */
+    readonly denies: number
+  }> {
     return this.inOrg(auth, async (client) => {
-      const { rows } = await client.query<{ members: string; grants: string; documents: string }>(
-        `SELECT (SELECT count(*) FROM group_members WHERE org_id = $1 AND group_id = $2::uuid) AS members,
+      const { rows } = await client.query<{ members: string; grants: string; documents: string; denies: string }>(
+        `WITH RECURSIVE holding(id) AS (
+                SELECT $2::uuid
+                UNION
+                SELECT m.group_id FROM group_members m
+                  JOIN holding h ON m.member_group = h.id
+                  JOIN groups g ON g.id = m.group_id AND g.org_id = $1
+         )
+         SELECT (SELECT count(*) FROM grants WHERE org_id = $1 AND principal_type = 'group' AND effect = 'deny'
+                   AND principal_id IN (SELECT id FROM holding)) AS denies,
+                (SELECT count(*) FROM group_members WHERE org_id = $1 AND group_id = $2::uuid) AS members,
                 (SELECT count(*) FROM grants WHERE org_id = $1
                    AND ((principal_type = 'group' AND principal_id = $2::uuid)
                      OR (scope_type = 'layer' AND scope_id = $3::uuid))) AS grants,
@@ -183,6 +198,7 @@ export class AdminNames {
         members: Number(row?.members ?? 0),
         grants: Number(row?.grants ?? 0),
         documents: Number(row?.documents ?? 0),
+        denies: Number(row?.denies ?? 0),
       }
     })
   }

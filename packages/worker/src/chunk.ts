@@ -84,12 +84,18 @@ function boundaryBefore(text: string, start: number, size: number): number {
   const limit = start + size
   if (limit >= text.length) return text.length
 
+  // Only the window is searched. `lastIndexOf` on the whole text has no lower
+  // bound, so a separator the document does not contain was looked for back to
+  // offset 0 on every chunk — quadratic, and a large log with no blank line
+  // held the serial worker for hours.
+  const window = text.slice(start, limit)
+
   for (const separator of SEPARATORS) {
-    // -separator.length so the whole separator lands inside the limit, and
-    // `> start` so a boundary at the very beginning cannot produce an empty
-    // chunk and no forward progress.
-    const cut = text.lastIndexOf(separator, limit - separator.length)
-    if (cut > start) return cut + separator.length
+    // The whole separator lands inside the limit by construction, and `> 0` so
+    // a boundary at the very beginning cannot produce an empty chunk and no
+    // forward progress.
+    const cut = window.lastIndexOf(separator)
+    if (cut > 0) return start + cut + separator.length
   }
 
   return limit

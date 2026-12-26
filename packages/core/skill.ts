@@ -152,9 +152,16 @@ export function checkSkill(input: unknown): SkillCheck {
 
   const files: Record<string, string> = {}
   let total = 0
+  const folded = new Set<string>()
   for (const [path, content] of entries) {
     const pathError = skillPathError(path)
     if (pathError !== undefined) return refused(pathError)
+    // A case-insensitive filesystem writes one over the other, and the one
+    // that wins was never the one validated.
+    const lower = path.toLowerCase()
+    if (folded.has(lower)) return refused(`${path}: two files differ only in the case of their names`)
+    folded.add(lower)
+    if (lower === SKILL_FILE.toLowerCase() && path !== SKILL_FILE) return refused(`${path}: spell it ${SKILL_FILE}`)
     if (typeof content !== 'string') return refused(`${path}: a file's content must be text`)
     // NUL is the one character no text file carries and every binary one does.
     if (content.includes('\u0000')) return refused(`${path}: binary files are not accepted, only text`)
@@ -190,7 +197,7 @@ export function checkSkill(input: unknown): SkillCheck {
   }
   if (XML_TAG.test(description)) return refused('description may not contain XML tags — Claude refuses such a skill')
 
-  const hasScripts = Object.keys(files).some((p) => p.startsWith('scripts/'))
+  const hasScripts = Object.keys(files).some((p) => p.toLowerCase().startsWith('scripts/'))
   return { kind: 'skill', skill: { name, description, hasScripts, files } }
 }
 

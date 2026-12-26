@@ -311,15 +311,36 @@ export function delegatedLayers(
  */
 const FORBIDDEN_KEYS = ['org_id', 'orgId', 'organization', 'organization_id', 'tenant', 'tenant_id']
 
-export function findTenantOverride(value: unknown, path: string[] = []): string | undefined {
+/**
+ * Walked with a stack of its own and one parent link per object, and the path
+ * is assembled only for a key that is actually refused. The recursive version
+ * copied the whole path for every entry, so the cost was depth times breadth:
+ * a megabyte nested a few thousand deep held the event loop, which every
+ * organization shares, before the request had been counted against anything —
+ * and one nested past the call stack was a `500`.
+ */
+export function findTenantOverride(value: unknown): string | undefined {
+  interface Frame {
+    readonly value: object
+    readonly key: string
+    readonly parent: Frame | undefined
+  }
   if (value === null || typeof value !== 'object') return undefined
 
-  for (const [key, nested] of Object.entries(value)) {
-    if (FORBIDDEN_KEYS.includes(key)) return [...path, key].join('.')
-    // Nested, because a body that cannot say org_id at the top level will say
-    // it one level down.
-    const deeper = findTenantOverride(nested, [...path, key])
-    if (deeper !== undefined) return deeper
+  const pending: Frame[] = [{ value, key: '', parent: undefined }]
+  for (let frame = pending.pop(); frame !== undefined; frame = pending.pop()) {
+    const object = frame.value as Record<string, unknown>
+    // Nested as well as top-level, because a body that cannot say org_id at the
+    // top will say it one level down.
+    for (const key in object) {
+      if (FORBIDDEN_KEYS.includes(key)) {
+        const path = [key]
+        for (let at = frame; at.parent !== undefined; at = at.parent) path.unshift(at.key)
+        return path.join('.')
+      }
+      const nested = object[key]
+      if (nested !== null && typeof nested === 'object') pending.push({ value: nested, key, parent: frame })
+    }
   }
   return undefined
 }
@@ -340,7 +361,10 @@ export function rejectTenantOverride(
 ): Problem | undefined {
   const inBody = findTenantOverride(body)
   if (inBody !== undefined) {
-    return forbidden(instance, requestId, `The organization comes from the token. Remove '${inBody}'.`)
+    // The path is the caller's own text, and it is journaled: cut, keeping the
+    // end, which is where the refused field is.
+    const named = inBody.length > 200 ? `…${inBody.slice(-200)}` : inBody
+    return forbidden(instance, requestId, `The organization comes from the token. Remove '${named}'.`)
   }
 
   for (const key of FORBIDDEN_KEYS) {

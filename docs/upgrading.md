@@ -286,7 +286,7 @@ matching covers the whole corpus rather than the recent end of it.
 Each section says what the version asked of an operator. A release that asked
 nothing says so.
 
-### Unreleased — a security release; read this before upgrading
+### 0.41.8 — a security release; read this before upgrading
 
 Fixes to authentication and sessions. No migration.
 
@@ -349,6 +349,29 @@ Fixes from a security audit. No migration. In the order they can bite:
   `NACRE_API_URL`. Run `nacre login` against it, or set `NACRE_TOKEN`.
 - **A service account name or an address with control characters is refused.**
   A notification reaches at most fifty addresses.
+
+**New limits on what a request may carry.**
+
+No migration and no new variable. Pull the images. What a client can now see:
+
+- A document `title` and `external_id` are at most 2048 characters and hold no
+  NUL, a search query is at most 8192 characters, and a document's `metadata` is
+  at most 8 KiB. MCP `ingest_document` is held to the same size limit as REST.
+- A request path that begins with `//` is refused.
+- `POST /v1/me/password` counts against the sign-in limit and can answer `429`.
+- A connected application can no longer reset the password of its own person.
+- A password change, an administrator's reset and disabling an account now end
+  any reset link already sent.
+- A layer's recall check shows `scores` and `unresolved` only to somebody who
+  administers the layer.
+- Deleting a group or removing a member says which denies that lifts.
+- MCP no longer accepts `subscriptions/listen`; nothing here ever sent a
+  notification.
+- A model server's reply is read up to a byte limit, and an embedding provider
+  whose name does not resolve within five seconds is refused.
+- Text for a notification may not contain `host.tld:port`, or a dotted name
+  followed by a path, query or fragment.
+- A skill may not hold two paths that differ only in case.
 
 ### 0.41.7 — asks nothing of an operator
 
