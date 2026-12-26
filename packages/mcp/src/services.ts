@@ -35,6 +35,7 @@ import {
   canonicalId,
   documentNameProblem,
   MAX_QUERY_LENGTH,
+  type AuditWriter,
 } from '@nacre.work/core'
 import { postgresVerification, TICKET_TTL_SECONDS, uploadDescriptor, type UploadTicketStore } from '@nacre.work/api'
 import type { Pool } from 'pg'
@@ -76,6 +77,8 @@ export interface Services {
   readonly layers: Layers
   readonly tools: ToolRunner
   readonly skills: SkillSource
+  /** For what the transport itself refuses, before any tool runs. */
+  readonly audit: AuditWriter
   /** The administrative MCP's tools. Served on Streamable HTTP only. */
   readonly admin: AdminRunner
 }
@@ -760,6 +763,7 @@ export function buildServices(
     layers,
     tools,
     skills: { base: (auth) => skills.base(auth) },
+    audit,
     // The administrative surface's tools, over the same pool, audit writer and
     // principals cache — docs/mcp-admin.md. STDIO never serves them: it
     // authenticates with a service account key, which cannot hold the role.

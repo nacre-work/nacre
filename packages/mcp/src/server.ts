@@ -22,6 +22,7 @@ import {
   preflightHeaders,
   PROTECTED_RESOURCE_PATH,
   setAuditClient,
+  type AuditWriter,
   type ProtectedResourceMetadata,
 } from '@nacre.work/core'
 import {
@@ -78,6 +79,14 @@ export type { Layers, McpMetrics, ToolRunner } from './factory.js'
  * `McpServer` is built per request by `factory.ts`, for the caller the token
  * names, and discarded with the response.
  */
+
+const refusal = (auth: AuthContext, requestId: string) => ({
+  orgId: auth.orgId,
+  actor: `${auth.principal.type}:${auth.principal.id}`,
+  result: 'deny' as const,
+  surface: 'mcp' as const,
+  requestId,
+})
 
 export interface McpOptions {
   /**
@@ -153,6 +162,8 @@ export interface McpOptions {
    * hole one level up.
    */
   readonly limits?: RateLimiter
+  /** Where the refusals made here are journalled, as REST journals its own. */
+  readonly audit?: AuditWriter
   readonly limitPolicies?: Readonly<Record<Resource, LimitPolicy>>
 
   /** Rendered at `/metrics`. Absent means the endpoint answers 404. */
@@ -734,15 +745,6 @@ async function handle(
     return
   }
 
-  // The organization comes from the token. A params object naming one is not a
-  // malformed call, it is an attempt to act as another tenant — same rule as
-  // the REST surface, same reason, and it is checked before dispatch.
-  const override = findTenantOverride(rpc.params)
-  if (override !== undefined) {
-    send(res, 403, rpcError(id, -32602, 'The organization comes from the token.'))
-    return
-  }
-
   // Same limiter, same policies, same keys as REST — so the principal's budget
   // is one budget, whichever surface spends it, and an agent out of requests on
   // REST is not fresh on MCP.
@@ -764,6 +766,15 @@ async function handle(
     }
     const admission = await admitRequest(options.limits, options.limitPolicies, auth, operation)
     if (!admission.allowed) {
+      // Once per window, or the limit becomes the way the log is flooded.
+      if (admission.decision.firstRefusal) {
+        await options.audit?.write({
+          ...refusal(auth, requestId),
+          action: 'rate_limited',
+          target: { resource: admission.resource },
+          detail: { limit: admission.decision.limit },
+        })
+      }
       send(
         res,
         429,
@@ -772,6 +783,21 @@ async function handle(
       )
       return
     }
+  }
+
+  // The organization comes from the token. A params object naming one is not a
+  // malformed call, it is an attempt to act as another tenant — same rule as
+  // the REST surface, same reason, and it is checked before dispatch.
+  const override = findTenantOverride(rpc.params)
+  if (override !== undefined) {
+    await options.audit?.write({
+      ...refusal(auth, requestId),
+      action: 'tenant_override_attempt',
+      target: { path: path ?? '/mcp' },
+      detail: {},
+    })
+    send(res, 403, rpcError(id, -32602, 'The organization comes from the token.'))
+    return
   }
 
   const token = presented?.startsWith('Bearer ') === true ? presented.slice(7) : ''

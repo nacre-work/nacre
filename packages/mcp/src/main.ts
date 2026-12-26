@@ -58,7 +58,7 @@ async function main(): Promise<void> {
   // one.
   const redis = new Redis({ url: config.redisUrl })
 
-  const { pool, layers, tools, skills, admin, verification } = buildServices(config, {
+  const { pool, layers, tools, skills, admin, verification, audit } = buildServices(config, {
     principalsCache: { store: new RedisCache(redis), ttlSeconds: config.aclCacheTtl },
     // The same ticket store the API redeems from, over the same Redis. The
     // URL names the API — `NACRE_CANONICAL_URL` — because that is where the
@@ -155,6 +155,7 @@ async function main(): Promise<void> {
     layers,
     skills,
     tools,
+    audit,
     // `/mcp/admin`, docs/mcp-admin.md. A token for it is minted only from an
     // administrative connection an organization administrator approved, so
     // serving the path admits nobody by itself.
