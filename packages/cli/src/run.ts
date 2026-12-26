@@ -4,6 +4,7 @@ import { audit, groups, serviceAccounts, users } from './admin.js'
 import { parse, UsageError } from './args.js'
 import { ask, evaluate, grant, ingest, layers, login, search, whoami, type Context } from './commands.js'
 import { saveSession, type Session } from './config.js'
+import { printableLines } from './printable.js'
 
 export const HELP = `nacre — the command line client for a Nacre installation
 
@@ -138,7 +139,8 @@ export async function run(
     // the request was refused or the network was. A script that cannot tell
     // them apart retries the first one forever.
     const code = error instanceof UsageError ? 2 : 1
-    return { output: error instanceof Error ? error.message : String(error), code }
+    // A refusal can quote the server, so it is escaped like any other answer.
+    return { output: printableLines(error instanceof Error ? error.message : String(error)), code }
   }
 }
 

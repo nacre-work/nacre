@@ -71,7 +71,7 @@ export async function users(context: Context): Promise<string> {
 
   const list = await client.users.list()
 
-  return render(context, list, () => {
+  return render(context, list, (list) => {
     if (list.length === 0) return 'No users. This needs org_admin — a member sees nothing here.'
 
     const width = Math.max(...list.map((user) => user.email.length))
@@ -119,7 +119,7 @@ async function createUser(context: Context, client: NacreClient, email?: string)
     },
   )
 
-  return render(context, created, () =>
+  return render(context, created, (created) =>
     `Created ${created.email} (${created.role})\nid: ${created.id}\n\n${once('Password', created.password)}`,
   )
 }
@@ -205,7 +205,7 @@ export async function groups(context: Context): Promise<string> {
 
   const list = await client.groups.list()
 
-  return render(context, list, () => {
+  return render(context, list, (list) => {
     if (list.length === 0) return 'No groups. `nacre groups create <name>` makes one; grants can name it.'
 
     const width = Math.max(...list.map((group) => group.name.length))
@@ -222,7 +222,7 @@ async function createGroup(context: Context, client: NacreClient, name?: string)
   if (name === undefined) throw new UsageError('nacre groups create <name> [--external-id <id>]')
   const externalId = externalIdOption(context)
   const created = await client.groups.create(name, externalId === undefined ? {} : { externalId })
-  return render(context, created, () => `Created group ${created.name}\nid: ${created.id}`)
+  return render(context, created, (created) => `Created group ${created.name}\nid: ${created.id}`)
 }
 
 /**
@@ -276,7 +276,7 @@ async function listMembers(context: Context, client: NacreClient, id?: string): 
   const members = await client.groups.members(id)
   if (members === undefined) throw refused('group', id)
 
-  return render(context, members, () => {
+  return render(context, members, (members) => {
     if (members.length === 0) return 'No members. `nacre groups add <group-id> user:<id>` puts somebody in.'
     return members.map((member) => `${member.type.padEnd(5)}  ${member.label}  ${member.id}`).join('\n')
   })
@@ -321,7 +321,7 @@ export async function serviceAccounts(context: Context): Promise<string> {
 
   const list = await client.serviceAccounts.list()
 
-  return render(context, list, () => {
+  return render(context, list, (list) => {
     if (list.length === 0) return 'No service accounts. `nacre service-accounts create <name>` mints one.'
 
     const width = Math.max(...list.map((account) => account.name.length))
@@ -340,7 +340,7 @@ async function createServiceAccount(context: Context, client: NacreClient, name?
 
   const created = await client.serviceAccounts.create(name)
 
-  return render(context, created, () =>
+  return render(context, created, (created) =>
     `Created ${created.name}\nid: ${created.id}\n\n${once('Key', created.key)}\n\n` +
       'It holds nothing until it is granted something:\n' +
       `  nacre grant write layer:<slug> --to service_account:${created.id}`,
@@ -407,7 +407,7 @@ export async function audit(context: Context): Promise<string> {
     cursor = page.nextCursor
   }
 
-  return render(context, records, () => {
+  return render(context, records, (records) => {
     if (records.length === 0) {
       // Two different situations with one output, and saying the wrong one
       // sends the reader to the wrong place. An unfiltered empty log is a

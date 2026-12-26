@@ -1556,6 +1556,10 @@ laptop a person signs in and the file renews itself, and in CI there is no
 terminal to sign in from and nothing that could write a renewed token down, so
 the environment is the whole session.
 
+The stored tokens are sent only to the installation they were issued by: with
+`NACRE_API_URL` naming a different one and no `NACRE_TOKEN`, the command reports
+that nobody is signed in.
+
 `NACRE_TOKEN` set on its own is a complete session — the file's refresh token is
 deliberately **not** paired with it. Renewing would produce a token with nowhere
 to go, so carrying a second credential for it would buy nothing.

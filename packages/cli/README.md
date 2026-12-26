@@ -78,6 +78,9 @@ is no terminal to sign in from and nothing that could write a renewed token
 down, so the environment is the whole session — and the file's refresh token is
 deliberately not paired with it.
 
+The file's tokens go only to the installation they came from. With
+`NACRE_API_URL` naming another one and no `NACRE_TOKEN`, there is no session.
+
 ## Exit codes
 
 | | |
