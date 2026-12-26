@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual } from 'node:crypto'
 
+import { spendResetTokens } from './reset-tokens.js'
 import {
   admitSignIn,
   hashPassword,
@@ -626,6 +627,7 @@ export class Login {
           'UPDATE users SET password_hash = $3 WHERE org_id = $1 AND id = $2',
           [orgId, userId, hash],
         )
+        await spendResetTokens(client, orgId, userId)
         // Every one, and before the new pair is inserted so the pair this
         // returns is not revoked by the statement that ends the old sessions.
         await client.query(

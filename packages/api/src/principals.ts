@@ -1,4 +1,5 @@
 import { generatePassword, hashPassword, withOrg } from '@nacre.work/core'
+import { spendResetTokens } from './reset-tokens.js'
 import type { Pool, PoolClient } from 'pg'
 
 import type { AuthContext } from './auth.js'
@@ -482,6 +483,8 @@ export class PostgresUsers implements Users {
             WHERE org_id = $1 AND id = $2`,
           [auth.orgId, id, role, disabled, change.externalId !== undefined, change.externalId ?? null],
         )
+        // Refused at redemption while disabled, and live again on re-enabling.
+        if (disabled) await spendResetTokens(client, auth.orgId, id)
         return (rowCount ?? 0) > 0 ? 'updated' : 'no-user'
       },
     ))
@@ -508,6 +511,7 @@ export class PostgresUsers implements Users {
         [auth.orgId, id, passwordHash],
       )
       if ((rowCount ?? 0) === 0) return 'no-user'
+      await spendResetTokens(client, auth.orgId, id)
       // Every one, the same statement Login.changePassword and password
       // recovery both run on the same row. Omitting it was the one way this
       // reset differed from its two siblings: a refresh token issued before
