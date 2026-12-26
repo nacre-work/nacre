@@ -219,6 +219,44 @@ function embeddedV4(w: readonly number[]): string | undefined {
   return undefined
 }
 
+/** How long a tenant's hostname is given to resolve. */
+export const RESOLVE_TIMEOUT_MS = 5000
+/**
+ * How many may be resolving at once. `dns.lookup` holds one of libuv's four
+ * threads until the resolver answers, and sign-in's scrypt waits for the same
+ * four, so a name served slowly on purpose must not be able to take them all.
+ */
+export const MAX_RESOLVING = 2
+let resolving = 0
+
+/** `undefined` when too many are already in flight; rejects past the deadline. */
+async function resolveBounded(
+  resolver: AddressResolver,
+  host: string,
+  timeoutMs: number,
+): Promise<readonly { address: string }[] | undefined> {
+  if (resolving >= MAX_RESOLVING) return undefined
+  resolving += 1
+  // Released when the lookup itself settles: a deadline does not free the
+  // thread it is running on.
+  const lookup = Promise.resolve()
+    .then(() => resolver(host))
+    .finally(() => {
+      resolving -= 1
+    })
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      lookup,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timed out')), timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * The verdict on a tenant-supplied embedder endpoint.
  *
@@ -240,6 +278,7 @@ export async function admitEmbeddingEndpoint(
   endpoint: string,
   allowedOrigins: readonly string[],
   resolver: AddressResolver = defaultResolver,
+  timeoutMs: number = RESOLVE_TIMEOUT_MS,
 ): Promise<EndpointVerdict> {
   let url: URL
   try {
@@ -278,11 +317,14 @@ export async function admitEmbeddingEndpoint(
     return { refused: refusalFor(true) }
   }
 
-  let addresses: readonly { address: string }[]
+  let addresses: readonly { address: string }[] | undefined
   try {
-    addresses = await resolver(host)
+    addresses = await resolveBounded(resolver, host, timeoutMs)
   } catch {
     return { refused: "'endpoint' does not resolve." }
+  }
+  if (addresses === undefined) {
+    return { refused: "Too many endpoints are being checked right now. Try again shortly." }
   }
   if (addresses.length === 0) return { refused: "'endpoint' does not resolve." }
   if (!addresses.every((a) => isGlobalAddress(a.address))) {

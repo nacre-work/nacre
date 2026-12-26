@@ -449,6 +449,10 @@ function facesOf(factory: Factory): Faces {
     modern: createMcpHandler(factory, {
       legacy: 'reject',
       responseMode: 'json',
+      // Nothing here ever announces a change, so a `subscriptions/listen`
+      // stream would be a connection held open for as long as its caller
+      // likes, outside the rate limit's idea of a request.
+      maxSubscriptions: 0,
       maxRequestBodySize: MAX_BODY_BYTES,
       onerror,
     }),
