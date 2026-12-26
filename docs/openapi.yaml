@@ -30,7 +30,7 @@ components:
       type: object
       required: [query]
       properties:
-        query: { type: string }
+        query: { type: string, maxLength: 8192 }
         layers:
           type: array
           items: { type: string }
@@ -500,7 +500,8 @@ components:
         Keys are lower case letters, digits and underscores — a key becomes a
         payload field name, and the vector store reads `.` as nested access.
         Values are scalars or lists of them; a nested object is refused rather
-        than flattened. At most 32 keys.
+        than flattened. At most 32 keys, and at most 8 KiB as JSON altogether.
+        No value may contain U+0000.
       additionalProperties:
         oneOf:
           - type: string
@@ -514,8 +515,8 @@ components:
       required: [layer]
       properties:
         layer:       { type: string }
-        external_id: { type: string, description: "Fixed at minting. Absent, the redeem's `filename` decides, then a generated id." }
-        title:       { type: string }
+        external_id: { type: string, maxLength: 2048, description: "Fixed at minting. Absent, the redeem's `filename` decides, then a generated id." }
+        title:       { type: string, maxLength: 2048 }
         metadata:
           type: object
           description: The same tags `IngestRequest` takes, validated at minting.
@@ -544,8 +545,8 @@ components:
       required: [layer]
       properties:
         layer:       { type: string }
-        external_id: { type: string, description: Idempotency key }
-        title:       { type: string }
+        external_id: { type: string, maxLength: 2048, description: Idempotency key }
+        title:       { type: string, maxLength: 2048 }
         content:     { type: string }
         url:         { type: string, format: uri }
         metadata:
@@ -1759,8 +1760,8 @@ paths:
                 # same value the JSON body sends as an object.
                 layer:       { type: string }
                 file:        { type: string, format: binary, description: "UTF-8 text, or a binary document whose declared type is in the table (PDF, Office, OpenDocument, EPUB, RTF) and whose bytes carry that family's signature. Any other binary file is refused with 400." }
-                external_id: { type: string, description: "Defaults to the file part's filename." }
-                title:       { type: string }
+                external_id: { type: string, maxLength: 2048, description: "Defaults to the file part's filename." }
+                title:       { type: string, maxLength: 2048 }
                 metadata:    { type: string, description: "A JSON object, as text." }
             encoding:
               file: { contentType: 'text/plain, text/markdown, application/pdf, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.openxmlformats-officedocument.presentationml.presentation, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.oasis.opendocument.text, application/vnd.oasis.opendocument.presentation, application/vnd.oasis.opendocument.spreadsheet, application/epub+zip, application/rtf, application/octet-stream' }

@@ -104,4 +104,17 @@ when('a document-scoped deny', () => {
       { title: 'Gone', content_hash: 'sha256:b', deleted: true },
     ])
   })
+
+  it('refuses a name it cannot store before anything is written', async () => {
+    for (const [externalId, title] of [['n'.repeat(3000), 't'], ['nul', 'a\u0000b'], ['ok', 't'.repeat(3000)]]) {
+      const outcome = await ingest.queue(member, {
+        layer: 'l',
+        externalId: externalId as string,
+        title: title as string,
+        content: 'x',
+        metadata: {},
+      })
+      expect(outcome).toMatchObject({ refused: true, status: 400 })
+    }
+  })
 })

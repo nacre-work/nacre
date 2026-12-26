@@ -125,6 +125,26 @@ describe('upload tickets', () => {
     audited.length = 0
   })
 
+  it('keeps an unbounded name, or metadata, out of the shared store', async () => {
+    for (const body of [
+      { layer: 'contracts', title: 't'.repeat(100_000) },
+      { layer: 'contracts', external_id: 'e'.repeat(100_000) },
+      { layer: 'contracts', metadata: Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`k${String(i)}`, new Array(32).fill('v'.repeat(256))])) },
+    ]) {
+      expect((await mint(body)).status).toBe(400)
+    }
+    expect(store.tickets.size).toBe(0)
+  })
+
+  it('refuses a search query no model was going to read', async () => {
+    const res = await fetch(`${base}/v1/search`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${await token()}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'q '.repeat(5000) }),
+    })
+    expect(res.status).toBe(400)
+  })
+
   it('mints a descriptor on write, and the document arrives as the minter', async () => {
     const minted = await mint({ layer: 'contracts', external_id: 'q3.md', title: 'Q3', metadata: { team: 'finance' } })
     expect(minted.status).toBe(201)

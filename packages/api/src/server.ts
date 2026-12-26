@@ -56,6 +56,8 @@ import {
   type SkillFiles,
   namesAdminResource,
   canonicalId,
+  documentNameProblem,
+  MAX_QUERY_LENGTH,
 } from '@nacre.work/core'
 
 import {
@@ -3500,6 +3502,15 @@ async function mintTicket(
       return
     }
   }
+  const nameProblem = documentNameProblem(
+    body_.external_id as string | undefined,
+    body_.title as string | undefined,
+  )
+  if (nameProblem !== undefined) {
+    const problem = badRequest(instance, requestId, nameProblem)
+    send(res, problem.status, problem.toJSON(), requestId)
+    return
+  }
   // Validated now, so a ticket never carries tags the upload would refuse
   // minutes later with nobody there to read the refusal.
   let metadata
@@ -4617,6 +4628,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
       const query = request.query
       if (typeof query !== 'string' || query.length === 0) {
         const problem = badRequest(instance, requestId, "'query' is required.")
+        send(res, problem.status, problem.toJSON(), requestId)
+        return
+      }
+      if (query.length > MAX_QUERY_LENGTH) {
+        const problem = badRequest(instance, requestId, `'query' must be at most ${String(MAX_QUERY_LENGTH)} characters.`)
         send(res, problem.status, problem.toJSON(), requestId)
         return
       }

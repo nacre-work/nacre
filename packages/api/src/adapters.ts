@@ -2,6 +2,7 @@ import {
   admitEmbeddingEndpoint,
   boundAuditEvent,
   boundedJson,
+  documentNameProblem,
   canonicalId,
   egressFetch,
   embeddingResponseLimit,
@@ -1293,6 +1294,11 @@ export class NacreIngest implements Ingest {
         const writable = await this.writableLayer(client, auth, request.layer)
         if (writable === undefined) return undefined
         const layerId = writable.id
+
+        // Here as well as where a ticket is minted, because every other way in
+        // — JSON, multipart, the MCP tool — arrives at this function.
+        const nameProblem = documentNameProblem(request.externalId, request.title)
+        if (nameProblem !== undefined) return { refused: true, status: 400, reason: nameProblem }
 
         // Ingest is an update when the `external_id` is taken, so a deny on
         // that document applies here as it does to delete, retry and the

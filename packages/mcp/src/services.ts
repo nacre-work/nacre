@@ -33,6 +33,8 @@ import {
   withOrg,
   type Config,
   canonicalId,
+  documentNameProblem,
+  MAX_QUERY_LENGTH,
 } from '@nacre.work/core'
 import { postgresVerification, TICKET_TTL_SECONDS, uploadDescriptor, type UploadTicketStore } from '@nacre.work/api'
 import type { Pool } from 'pg'
@@ -320,6 +322,9 @@ export function buildServices(
         case 'search': {
           const query = args.query
           if (typeof query !== 'string' || query.length === 0) throw new Error('query is required')
+          if (query.length > MAX_QUERY_LENGTH) {
+            throw new ToolArgumentError(`query must be at most ${String(MAX_QUERY_LENGTH)} characters`)
+          }
           // Clamped, like the REST surface: unbounded here reached Qdrant's
           // limit verbatim and decided how many rows to hydrate.
           const raw = args.top_k
@@ -414,6 +419,10 @@ export function buildServices(
           if (content === undefined && url === undefined) {
             throw new Error('one of content or url is required')
           }
+          // REST bounds its body and HTTP its frame; local mode has neither.
+          if (content !== undefined && Buffer.byteLength(content, 'utf8') > config.maxDocumentBytes) {
+            throw new ToolArgumentError(`content is over ${String(config.maxDocumentBytes)} bytes`)
+          }
 
           const outcome = await ingest.queue(auth, {
             layer,
@@ -500,6 +509,11 @@ export function buildServices(
           // Validated now, so a ticket never carries tags the upload would
           // refuse minutes later with nobody there to read the refusal.
           const metadata = parseMetadata(args.metadata)
+          const nameProblem = documentNameProblem(
+            typeof args.external_id === 'string' ? args.external_id : undefined,
+            typeof args.title === 'string' ? args.title : undefined,
+          )
+          if (nameProblem !== undefined) throw new ToolArgumentError(nameProblem)
           // The same write check `ingest_document` makes, with the same
           // answer for a layer the caller may not write to and one that does
           // not exist: a ticket tool that said "not writable" would be a
