@@ -18,6 +18,9 @@ import type { StrandedDocument } from './reap.js'
 import type { ReindexTarget } from './reindex.js'
 import type { RecallTarget, RecallVerdict } from './recall.js'
 
+/** Points per upsert. At 3072 dimensions and 8 KiB of metadata, under 16 MB. */
+export const UPSERT_BATCH = 128
+
 /**
  * The adapters behind the ingest ports.
  *
@@ -396,9 +399,7 @@ export class QdrantVectorWriter implements VectorWriter {
       docId: string
     }[]
   }): Promise<void> {
-    await this.client.upsert(input.collection, {
-      wait: true,
-      points: input.points.map((p) => ({
+    const points = input.points.map((p) => ({
         id: p.pointId,
         vector: {
           [input.vectorName]: [...p.vector],
@@ -434,8 +435,25 @@ export class QdrantVectorWriter implements VectorWriter {
           // with anything.
           [METADATA_PREFIX]: input.metadata,
         },
-      })) as never,
-    })
+    }))
+    // In batches, because Qdrant refuses a request past its size limit and a
+    // large document is one the retry would send whole again.
+    for (let at = 0; at < points.length; at += UPSERT_BATCH) {
+      try {
+        await this.client.upsert(input.collection, {
+          wait: true,
+          points: points.slice(at, at + UPSERT_BATCH) as never,
+        })
+      } catch (error) {
+        // Best effort: points with no rows would take places in `top_k`.
+        if (at > 0) {
+          await this.client
+            .delete(input.collection, { wait: true, points: points.slice(0, at).map((p) => p.id) })
+            .catch(() => undefined)
+        }
+        throw error
+      }
+    }
   }
 
 

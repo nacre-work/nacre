@@ -486,7 +486,7 @@ const SCENARIOS = [
     calls: {
       revoke_connection: (args) => {
         if (args.connection !== 'c1') throw new Error(`proposed revoking ${String(args.connection)}, not the row pressed`)
-        return new WithMeta({ proposed: "End Claude's connection, acting as dana@example.com. It stops on its next request.", details: [] }, PANEL_META)
+        return new WithMeta({ proposed: "End Claude's connection, acting as dana@example.com. It stops on its next request.", details: [{ label: 'application', value: 'Claude' }] }, PANEL_META)
       },
       apply_proposal: applyFromPanel,
       list_connections: () => CONNECTIONS(true),
@@ -496,6 +496,8 @@ const SCENARIOS = [
       if ((await frame.locator('button', { hasText: 'Revoke' }).count()) !== 2) throw new Error('a revoked connection is offered a Revoke')
       await frame.locator('button', { hasText: 'Revoke' }).first().click()
       await frame.locator('.confirm .what', { hasText: "End Claude's connection" }).waitFor()
+      // What the change consists of is in the box Apply is in, not only its sentence.
+      await frame.locator('.confirm dd', { hasText: 'Claude' }).waitFor({ timeout: 5000 })
       // Nothing is revoked until Apply.
       if ((await frame.locator('td .chip-deny', { hasText: 'revoked' }).count()) !== 1) throw new Error('a proposal changed the listing before Apply')
       await frame.locator('.confirm button', { hasText: 'Apply' }).click()
