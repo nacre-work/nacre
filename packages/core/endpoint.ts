@@ -1,3 +1,5 @@
+import { boundedJson, MAX_REFUSAL_BYTES } from './bounded.js'
+
 /**
  * Where a route sits under a configured endpoint.
  *
@@ -117,7 +119,8 @@ const REASON_LIMIT = 200
  * the reranker path meets whenever a deployment points at a real TEI container.
  */
 export async function endpointReason(response: Response): Promise<string | undefined> {
-  const body: unknown = await response.json().catch(() => undefined)
+  // Bounded: an oversized refusal is one with no reason, not one to buffer.
+  const body: unknown = await boundedJson(response, MAX_REFUSAL_BYTES).catch(() => undefined)
   const shape = body as { error?: unknown; message?: unknown } | undefined
   const error = shape?.error
   // `message` at the top level as well as under `error`, because Text

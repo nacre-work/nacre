@@ -1,6 +1,8 @@
 import {
   admitEmbeddingEndpoint,
+  boundedJson,
   egressFetch,
+  embeddingResponseLimit,
   endpointOrigin,
   type AddressResolver,
   buildFilter,
@@ -1151,7 +1153,10 @@ export class HttpEmbedder implements Embedder {
       throw modelEndpointRefused('embedding', at, response.status, await endpointReason(response))
     }
 
-    const body = (await response.json()) as { data?: { embedding?: unknown }[] }
+    const body = (await boundedJson(
+      response,
+      embeddingResponseLimit(texts.length, this.dimensions),
+    )) as { data?: { embedding?: unknown }[] }
     return (body.data ?? []).map((d) => d.embedding)
   }
 }

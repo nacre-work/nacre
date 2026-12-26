@@ -30,7 +30,7 @@
  * `private_key_jwt` is refused by name rather than accepted and ignored.
  */
 
-import { egressFetch, type EgressPolicy } from '@nacre.work/core'
+import { egressFetch, readBounded, type EgressPolicy } from '@nacre.work/core'
 
 /** Bytes a document may be. A client's metadata is a few hundred; five kilobytes is generous. */
 export const MAX_DOCUMENT_BYTES = 5 * 1024
@@ -186,28 +186,4 @@ export async function fetchClientMetadata(
   const judged = validateMetadataDocument(clientId, document, options.redirectAllowed)
   if ('refusal' in judged) return judged
   return { client: judged, ttlSeconds: cacheSeconds(response.headers.get('cache-control')) }
-}
-
-/** The body, or a throw the moment it passes `limit` — never the whole of an oversized one. */
-async function readBounded(response: Response, limit: number): Promise<string> {
-  const declared = Number(response.headers.get('content-length') ?? '')
-  if (Number.isFinite(declared) && declared > limit) {
-    await response.body?.cancel().catch(() => undefined)
-    throw new Error('too large')
-  }
-  const reader = response.body?.getReader()
-  if (reader === undefined) return ''
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > limit) {
-      await reader.cancel().catch(() => undefined)
-      throw new Error('too large')
-    }
-    chunks.push(value)
-  }
-  return new TextDecoder().decode(Buffer.concat(chunks))
 }
