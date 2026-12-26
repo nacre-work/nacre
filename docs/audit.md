@@ -21,6 +21,11 @@ either way and is always of the whole query, so an installation that turns the
 flag on can still compare its new records against its old ones. A stored query
 is truncated at 1024 characters; the hash is not.
 
+Every string an event records is bounded — a layer name or document id a caller
+sent is cut at 2048 characters, a list at 1000 entries, and `target` and
+`detail` at 64 KiB each — because a refused request records what it was sent,
+into a table nothing but retention can delete from. A cut string ends in `…`.
+
 ## Schema
 
 ```jsonc

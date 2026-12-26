@@ -192,6 +192,7 @@ jobs:
       - run: pnpm lint:tenant-scope
       - run: pnpm lint:embed-egress
       - run: pnpm lint:bounded-response
+      - run: pnpm lint:audit-bounds
       - run: pnpm lint:password
       - run: pnpm lint:me-credentials
       - run: pnpm lint:collection-config

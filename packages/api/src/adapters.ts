@@ -1,5 +1,6 @@
 import {
   admitEmbeddingEndpoint,
+  boundAuditEvent,
   boundedJson,
   egressFetch,
   embeddingResponseLimit,
@@ -1007,7 +1008,8 @@ export class NacreSearchService implements SearchService {
 export class PostgresAudit implements AuditWriter {
   constructor(private readonly pool: Pool, private readonly role?: string) {}
 
-  async write(event: AuditEvent): Promise<void> {
+  async write(given: AuditEvent): Promise<void> {
+    const event = boundAuditEvent(given)
     const [actorType, actorId] = event.actor.split(':')
     await withOrg(
       this.pool,

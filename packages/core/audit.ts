@@ -100,3 +100,70 @@ export function auditClient(): string | undefined {
 export function connectionClient(connectionId: string): string {
   return `connection:${connectionId}`
 }
+
+/** The longest string an event records. Above `MAX_AUDITED_QUERY`, on purpose. */
+export const MAX_AUDIT_STRING = 2048
+/** The longest list, and the most one `target` or `detail` may weigh. */
+export const MAX_AUDIT_LIST = 1000
+export const MAX_AUDIT_JSON = 64 * 1024
+
+const MAX_AUDIT_DEPTH = 8
+
+/**
+ * A caller's text as the journal may hold it.
+ *
+ * Cut, and made storable: `jsonb` refuses `U+0000` and a lone surrogate, so
+ * either one in a layer name turned the `deny` it should have recorded into a
+ * failed write and no record at all.
+ */
+export function auditText(value: string, limit: number = MAX_AUDIT_STRING): string {
+  const cut = value.length > limit ? `${value.slice(0, limit)}…` : value
+  return cut.toWellFormed().replaceAll('\u0000', '\uFFFD')
+}
+
+function bounded(value: unknown, text: number, list: number, depth: number): unknown {
+  if (typeof value === 'string') return auditText(value, text)
+  if (value === null || typeof value !== 'object') return value
+  if (value instanceof Date) return value
+  if (depth >= MAX_AUDIT_DEPTH) return '…'
+  if (Array.isArray(value)) return value.slice(0, list).map((v) => bounded(v, text, list, depth + 1))
+  return Object.fromEntries(
+    Object.entries(value)
+      .slice(0, list)
+      .map(([k, v]) => [auditText(k, text), bounded(v, text, list, depth + 1)]),
+  )
+}
+
+function boundedRecord(record: Record<string, unknown>): Record<string, unknown> {
+  const first = bounded(record, MAX_AUDIT_STRING, MAX_AUDIT_LIST, 0) as Record<string, unknown>
+  if (JSON.stringify(first).length <= MAX_AUDIT_JSON) return first
+  const second = bounded(record, 128, 100, 0) as Record<string, unknown>
+  return JSON.stringify(second).length <= MAX_AUDIT_JSON ? second : { truncated: true }
+}
+
+/**
+ * What the writers store of an event.
+ *
+ * The table is append-only and shared by every organization, and half of what
+ * an event names is the caller's own text — a layer that does not exist, a
+ * document id that is not one, the path of a request that failed. Bounded here,
+ * in the writers, rather than at each of the call sites that build one.
+ */
+export function boundAuditEvent<
+  E extends {
+    readonly actor: string
+    readonly action: string
+    readonly requestId: string
+    readonly detail: Record<string, unknown>
+    readonly target?: Record<string, unknown>
+  },
+>(event: E): E {
+  return {
+    ...event,
+    actor: auditText(event.actor, 256),
+    action: auditText(event.action, 256),
+    requestId: auditText(event.requestId, 256),
+    detail: boundedRecord(event.detail),
+    ...(event.target === undefined ? {} : { target: boundedRecord(event.target) }),
+  }
+}

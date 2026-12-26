@@ -120,6 +120,9 @@ export {
 } from './vector/search.js'
 export {
   auditClient,
+  auditText,
+  boundAuditEvent,
+  MAX_AUDIT_STRING,
   connectionClient,
   inAuditScope,
   MAX_AUDITED_QUERY,
