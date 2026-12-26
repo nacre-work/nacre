@@ -1,5 +1,6 @@
 import type { CeilingValue, Connection } from '@nacre.work/sdk'
 
+import { applicationName } from '../names.js'
 import { client, explain } from '../api.js'
 import { connectPanel } from '../connect.js'
 import { agoCell, clear, h } from '../dom.js'
@@ -237,7 +238,7 @@ function connectionRow(
     // as two rows with one name, and a label on one of them leaves the reader
     // to infer the other — which is the row they are about to forget.
     h('td', { class: 'cell-stack' },
-      c.clientName, ' ', h('span', { class: c.surface === 'admin' ? 'tag tag-admin' : 'tag' }, c.surface === 'admin' ? 'admin MCP' : 'MCP'),
+      applicationName(c), ' ', h('span', { class: c.surface === 'admin' ? 'tag tag-admin' : 'tag' }, c.surface === 'admin' ? 'admin MCP' : 'MCP'),
       ...(may === undefined ? [] : [h('div', { class: 'cell-note' }, may)]),
     ),
     // A delegation names no agent, so the cell names the *person*.

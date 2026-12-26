@@ -2,6 +2,8 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+import { trimTrailing } from '@nacre.work/sdk'
+
 /**
  * Where the CLI keeps an endpoint and a session.
  *
@@ -42,6 +44,9 @@ function readStored(path: string): Stored {
   }
 }
 
+const sameBase = (one: string, other: string | undefined): boolean =>
+  other !== undefined && trimTrailing(one, '/') === trimTrailing(other, '/')
+
 /**
  * The session to use, from the environment first and the file second.
  *
@@ -52,6 +57,13 @@ function readStored(path: string): Stored {
  */
 export function loadSession(env: NodeJS.ProcessEnv = process.env): Session | undefined {
   const stored = readStored(configPath(env))
+
+  // What is on disk belongs to the installation it came from. Pointed at
+  // another one, the stored token and the refresh token stay where they are:
+  // sending them would hand that host a session here.
+  if (env.NACRE_TOKEN === undefined && env.NACRE_API_URL !== undefined && !sameBase(env.NACRE_API_URL, stored.baseUrl)) {
+    return undefined
+  }
 
   const baseUrl = env.NACRE_API_URL ?? stored.baseUrl
   const token = env.NACRE_TOKEN ?? stored.token

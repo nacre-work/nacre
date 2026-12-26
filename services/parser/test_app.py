@@ -237,6 +237,249 @@ class BoundsTests(unittest.TestCase):
             server.server_close()
 
 
+def _raw_server(answer):
+    """A server that writes whatever `answer(send, path)` writes, byte for byte."""
+    import socketserver
+    import threading
+
+    class Raw(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            path = self.rfile.readline().split()[1].decode()
+            while self.rfile.readline() not in (b"\r\n", b""):
+                pass
+
+            def send(data: bytes) -> None:
+                self.wfile.write(data)
+                self.wfile.flush()
+
+            try:
+                answer(send, path)
+            except OSError:
+                pass
+
+    socketserver.ThreadingTCPServer.daemon_threads = True
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Raw)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class FetchBoundsTests(unittest.TestCase):
+    """The parts of a fetch the body loop never saw."""
+
+    def _fetch(self, answer, deadline: float):
+        import time as clock
+
+        server = _raw_server(answer)
+        started = clock.monotonic()
+        try:
+            with mock.patch.object(app, "ALLOW_PRIVATE", True), mock.patch.object(
+                app, "FETCH_DEADLINE_SECONDS", deadline
+            ):
+                return app.fetch(f"http://127.0.0.1:{server.server_address[1]}/")
+        finally:
+            self.elapsed = clock.monotonic() - started
+            server.shutdown()
+            server.server_close()
+
+    def test_a_redirect_body_is_never_read(self) -> None:
+        import time as clock
+
+        def answer(send, path) -> None:  # noqa: ANN001
+            if path == "/":
+                # A gigabyte declared and never sent: reading it blocks.
+                send(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 1000000000\r\n\r\nxxxx")
+                clock.sleep(5)
+            else:
+                send(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npage")
+
+        self.assertEqual(self._fetch(answer, 20), b"page")
+        self.assertLess(self.elapsed, 3)
+
+    def _assert_refused_at_the_deadline(self, answer) -> None:  # noqa: ANN001
+        with self.assertRaises(app.ParseError) as caught:
+            self._fetch(answer, 1)
+        self.assertIn("longer than 1 seconds", str(caught.exception))
+        self.assertLess(self.elapsed, 3, "the fetch outlived its deadline")
+
+    def _drip(self, head: bytes, piece: bytes, times: int = 50):  # noqa: ANN202
+        import time as clock
+
+        def answer(send, path) -> None:  # noqa: ANN001, ARG001
+            send(head)
+            for _ in range(times):
+                send(piece)
+                clock.sleep(0.1)
+
+        return answer
+
+    def test_headers_that_drip_are_bounded(self) -> None:
+        self._assert_refused_at_the_deadline(self._drip(b"HTTP/1.1 200 OK\r\nX-Slow: ", b"a"))
+
+    def test_an_endless_run_of_100_continue_is_bounded(self) -> None:
+        self._assert_refused_at_the_deadline(self._drip(b"", b"HTTP/1.1 100 Continue\r\n\r\n"))
+
+    def test_chunk_framing_that_drips_is_bounded(self) -> None:
+        head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        self._assert_refused_at_the_deadline(self._drip(head, b"0"))
+
+    def test_a_body_cut_by_the_deadline_is_not_taken_for_the_page(self) -> None:
+        # No length and no chunking: a shut socket reads exactly like the end.
+        self._assert_refused_at_the_deadline(self._drip(b"HTTP/1.1 200 OK\r\n\r\n", b"x"))
+
+
+class EmbeddedAddressTests(unittest.TestCase):
+    def test_an_address_hidden_in_an_ipv6_one_is_judged_as_itself(self) -> None:
+        for address in (
+            "64:ff9b::a9fe:a9fe",  # NAT64 of the metadata endpoint
+            "64:ff9b::a00:1",
+            "::ffff:169.254.169.254",
+            "2002:a9fe:a9fe::1",
+            "168.63.129.16",  # Azure's platform address
+            "64:ff9b::a83f:8110",
+        ):
+            with self.subTest(address=address):
+                self.assertFalse(app._is_public(address))
+        self.assertTrue(app._is_public("64:ff9b::5db8:d822"))
+        self.assertTrue(app._is_public("93.184.216.34"))
+
+
+class UniformRefusalTests(unittest.TestCase):
+    def test_a_missing_name_a_private_one_and_a_dead_one_read_alike(self) -> None:
+        import urllib.error
+
+        messages = []
+        with mock.patch.object(socket, "getaddrinfo", side_effect=socket.gaierror):
+            messages.append(self._refusal("http://nowhere.internal/"))
+        with resolves_to("10.0.0.5"):
+            messages.append(self._refusal("http://vault.internal/"))
+        with mock.patch.object(app, "fetch", side_effect=urllib.error.URLError("refused")):
+            messages.append(self._refusal("http://example.com/"))
+        self.assertEqual(len(set(messages)), 1, messages)
+
+    def _refusal(self, url: str) -> str:
+        with self.assertRaises(app.ParseError) as caught:
+            app.parse_source({"url": url})
+        return str(caught.exception)
+
+
+class RequestBodyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        import threading
+
+        self.server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def _send(self, head: bytes, timeout: float = 5) -> bytes:
+        with socket.create_connection(self.server.server_address, timeout=timeout) as sock:
+            sock.sendall(head)
+            return sock.recv(4096)
+
+    def test_a_negative_length_is_refused_and_not_read_to_the_end(self) -> None:
+        answer = self._send(b"POST /parse HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n")
+        self.assertIn(b" 400 ", answer.split(b"\r\n")[0])
+
+    def test_a_body_that_drips_in_is_dropped_at_the_bound(self) -> None:
+        import time as clock
+
+        with mock.patch.object(app, "REQUEST_TIMEOUT_SECONDS", 1):
+            with socket.create_connection(self.server.server_address, timeout=5) as sock:
+                sock.sendall(b"POST /parse HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n")
+                started = clock.monotonic()
+                closed = False
+                sock.settimeout(0.2)
+                while not closed and clock.monotonic() - started < 4:
+                    try:
+                        sock.sendall(b"x")
+                        closed = sock.recv(64) == b""
+                    except TimeoutError:
+                        pass
+                    except OSError:
+                        closed = True
+        self.assertTrue(closed, "a dripping body was still being read")
+
+    def test_a_body_that_never_arrives_gives_its_slot_back(self) -> None:
+        # Set on the class, since the server reads it per connection.
+        self.assertEqual(app.Handler.timeout, app.REQUEST_TIMEOUT_SECONDS)
+        with mock.patch.object(app.Handler, "timeout", 1):
+            answer = self._send(b"POST /parse HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n")
+        self.assertEqual(answer, b"", "the connection was not closed")
+
+
+def _docx(paragraphs: int) -> bytes:
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    office = "http://schemas.openxmlformats.org"
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            f'<?xml version="1.0"?><Types xmlns="{office}/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/'
+            'vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        )
+        archive.writestr(
+            "_rels/.rels",
+            f'<?xml version="1.0"?><Relationships xmlns="{office}/package/2006/relationships">'
+            f'<Relationship Id="rId1" Type="{office}/officeDocument/2006/relationships/officeDocument" '
+            'Target="word/document.xml"/></Relationships>',
+        )
+        archive.writestr(
+            "word/document.xml",
+            f'<?xml version="1.0"?><w:document xmlns:w="{office}/wordprocessingml/2006/main"><w:body>'
+            + "<w:p><w:r><w:t>a paragraph of ordinary text</w:t></w:r></w:p>" * paragraphs
+            + "</w:body></w:document>",
+        )
+    return buffer.getvalue()
+
+
+class IsolationTests(unittest.TestCase):
+    """Extraction through the service: in a child, under its own limits."""
+
+    DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+    def _post(self, raw: bytes) -> tuple[int, dict]:
+        import http.client
+        import json
+        import threading
+
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=60)
+            conn.request("POST", "/parse", body=raw, headers={"content-type": self.DOCX})
+            answer = conn.getresponse()
+            return answer.status, json.loads(answer.read())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_a_document_is_extracted_in_a_child(self) -> None:
+        status, body = self._post(_docx(3))
+        self.assertEqual(status, 200, body)
+        self.assertIn("a paragraph of ordinary text", body["text"])
+
+    def test_a_document_past_the_memory_bound_is_refused_and_the_service_lives(self) -> None:
+        import os
+
+        with mock.patch.dict(os.environ, {"NACRE_PARSER_EXTRACT_MEMORY_MB": "64"}):
+            status, body = self._post(_docx(200_000))
+        self.assertEqual(status, 422, body)
+        self.assertEqual(self._post(_docx(3))[0], 200)
+
+    def test_an_extraction_past_the_time_bound_is_refused(self) -> None:
+        with mock.patch.object(app, "EXTRACT_TIMEOUT_SECONDS", 0.001):
+            status, body = self._post(_docx(3))
+        self.assertEqual(status, 422, body)
+        self.assertIn("longer than", body["error"])
+
+
 class ParseSourceTests(unittest.TestCase):
     def test_exactly_one_of_content_or_url(self) -> None:
         for source in ({}, {"content": "a", "url": "http://example.com"}):

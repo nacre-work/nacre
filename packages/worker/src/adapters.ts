@@ -1837,6 +1837,13 @@ export async function failReindex(
  *   scoring an empty set averages to zero, which would fail every migration in
  *   the deployment.
  *
+ * A check that could not run writes no verdict, so it stays due — and must not
+ * stay first. `deferCheck` notes the attempt, the layer waits longer each time
+ * (thirty seconds doubling to an hour), the least recently tried go first, and
+ * one batch takes at most one layer of an organization. Otherwise a handful of
+ * layers on an embedder that never answers would be the whole of every batch,
+ * and nobody else's migration would ever be checked.
+ *
  * `expected` is resolved from external ids to document ids here, in SQL,
  * because the index answers in document ids and the operator wrote external
  * ones. What does not resolve comes back in `missing` rather than as a shorter
@@ -1861,7 +1868,10 @@ export async function dueChecks(
         found: { id: string; external_id: string }[]
       }[]
     }>(
-      `SELECT l.org_id, l.id AS layer_id, o.vector_collection AS collection,
+      `SELECT * FROM (
+       SELECT DISTINCT ON (l.org_id)
+              l.org_id, l.id AS layer_id, o.vector_collection AS collection,
+              (l.reindex_state ->> 'check_attempted_at')::timestamptz AS attempted_at,
               l.reindex_state ->> 'shadow_vector' AS shadow_vector,
               l.reindex_state ->> 'provider_id'   AS provider_id,
               (SELECT json_agg(json_build_object(
@@ -1902,7 +1912,16 @@ export async function dueChecks(
                AND d.deleted_at IS NULL AND d.chunk_count > 0
                AND d.reindexed_vector IS DISTINCT FROM (l.reindex_state ->> 'shadow_vector')
           )
-        ORDER BY l.id
+          AND COALESCE(
+                (l.reindex_state ->> 'check_attempted_at')::timestamptz
+                  + LEAST(interval '1 hour',
+                          interval '30 seconds'
+                            * power(2, LEAST((l.reindex_state ->> 'check_errors')::int, 10) - 1))
+                  <= now(),
+                true)
+        ORDER BY l.org_id, attempted_at NULLS FIRST, l.id
+       ) due
+        ORDER BY due.attempted_at NULLS FIRST, due.layer_id
         LIMIT $1`,
       [limit],
     )
@@ -1928,6 +1947,33 @@ export async function dueChecks(
       }),
     }))
   })
+}
+
+/** A check that could not run: note the attempt so it waits its turn. */
+export async function deferCheck(
+  pool: Pool,
+  orgId: string,
+  layerId: string,
+  shadowVector: string,
+  role?: string,
+): Promise<void> {
+  await withOrg(
+    pool,
+    orgId,
+    async (client) => {
+      await client.query(
+        `UPDATE layers
+            SET reindex_state = reindex_state || jsonb_build_object(
+                  'check_attempted_at', now(),
+                  'check_errors', COALESCE((reindex_state ->> 'check_errors')::int, 0) + 1)
+          WHERE org_id = $1 AND id = $2
+            AND reindex_state ->> 'status' = 'running'
+            AND reindex_state ->> 'shadow_vector' = $3`,
+        [orgId, layerId, shadowVector],
+      )
+    },
+    role === undefined ? {} : { role },
+  )
 }
 
 /** Write the verdict where the switch predicate and the operator both read it. */

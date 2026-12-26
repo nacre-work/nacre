@@ -1,6 +1,8 @@
+import { createServer, type AddressInfo } from 'node:net'
+
 import { describe, expect, it } from 'vitest'
 
-import { message } from '../mail.js'
+import { createMailer, message, transportOptions } from '../mail.js'
 
 /**
  * Both parts of a message, from one description.
@@ -158,5 +160,72 @@ describe('a message', () => {
     expect(sent.text.length).toBeGreaterThan(0)
     expect(sent.html).toMatch(/^<!doctype html>/u)
     expect(sent.html).toContain('</html>')
+  })
+})
+
+describe('a relay that offers no STARTTLS', () => {
+  /** Speaks enough SMTP to accept a message, and keeps what it was told. */
+  const plaintextRelay = async (run: (port: number, heard: string[]) => Promise<void>) => {
+    const heard: string[] = []
+    const server = createServer((socket) => {
+      let data = false
+      socket.write('220 relay\r\n')
+      socket.on('error', () => {})
+      socket.on('data', (chunk) => {
+        for (const line of chunk.toString().split('\r\n').filter(Boolean)) {
+          heard.push(line)
+          if (data) {
+            if (line === '.') {
+              data = false
+              socket.write('250 ok\r\n')
+            }
+          } else if (line.startsWith('DATA')) {
+            data = true
+            socket.write('354 go\r\n')
+          } else if (line.startsWith('QUIT')) socket.end('221 bye\r\n')
+          else socket.write('250 ok\r\n')
+        }
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      await run((server.address() as AddressInfo).port, heard)
+    } finally {
+      server.close()
+    }
+  }
+
+  const send = (url: string) =>
+    createMailer({ url, from: 'nacre@example.com' })?.send(
+      message('dana@example.com', 'Reset', [{ kind: 'link', url: LINK, label: 'Reset' }]),
+    )
+
+  // `0.0.0.0` reaches this machine and is not written as loopback, which makes
+  // it the one address a test can use to stand for a relay somewhere else.
+  it('is sent nothing', async () => {
+    await plaintextRelay(async (port, heard) => {
+      await expect(send(`smtp://u:secret@0.0.0.0:${port}`)).rejects.toThrow()
+      expect(heard.some((line) => /^(AUTH|MAIL)/.test(line))).toBe(false)
+    })
+  })
+
+  it('is written to where the URL says it is meant', async () => {
+    await plaintextRelay(async (port, heard) => {
+      await send(`smtp://0.0.0.0:${port}?requireTLS=false`)
+      expect(heard.some((line) => line.startsWith('MAIL'))).toBe(true)
+    })
+  })
+
+  it('leaves loopback, smtps and an explicit ignoreTLS alone', () => {
+    for (const url of [
+      'smtp://localhost:25',
+      'smtp://127.0.0.1:1025',
+      'smtp://[::1]:25',
+      'smtps://relay.example:465',
+      'smtp://relay.example:25?ignoreTLS=true',
+    ]) {
+      expect(transportOptions(url), url).toEqual({ url })
+    }
+    expect(transportOptions('smtp://relay.example:587').requireTLS).toBe(true)
   })
 })

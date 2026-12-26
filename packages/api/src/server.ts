@@ -6978,6 +6978,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
           return
         }
 
+        // The name is written into alerts, the access log and terminals.
+        // eslint-disable-next-line no-control-regex
+        if (/[\u0000-\u001f\u007f-\u009f]/.test(name.trim())) {
+          const problem = badRequest(instance, requestId, "'name' must not contain control characters.")
+          send(res, problem.status, problem.toJSON(), requestId)
+          return
+        }
+
         const created = await options.serviceAccounts.create(auth, name.trim())
 
         if (created === undefined) {

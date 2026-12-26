@@ -286,7 +286,7 @@ matching covers the whole corpus rather than the recent end of it.
 Each section says what the version asked of an operator. A release that asked
 nothing says so.
 
-### Unreleased — sessions and sign-in limits; check `.env` and your ports
+### Unreleased — a security release; read this before upgrading
 
 Fixes to authentication and sessions. No migration.
 
@@ -324,6 +324,31 @@ forward; set `limits.trustProxy=null`.
   organization has other people in it.
 - `/metrics` answers on exactly that path, and the front door refuses a path
   starting `//` or containing an encoded slash.
+
+Fixes from a security audit. No migration. In the order they can bite:
+
+- **Mail over `smtp://` now requires STARTTLS** unless the relay is on this
+  host. For a plaintext relay on a private network add `?requireTLS=false` to
+  `NACRE_SMTP_URL`.
+- **`rediss://` is now really TLS**, with the certificate verified; it used to
+  be spoken in plaintext. A private CA goes in `NODE_EXTRA_CA_CERTS`. A
+  `NACRE_REDIS_URL` that is not `redis://` or `rediss://` — `localhost:6379`
+  included — is refused at start-up.
+- **The parser bounds memory and time.** An extraction may use
+  `NACRE_PARSER_EXTRACT_MEMORY_MB` (1024 in Compose, 384 in the chart); raise
+  it, and the container's limit, if large documents start to fail. A URL that
+  could not be fetched is refused in one wording whatever went wrong, and
+  `168.63.129.16` is never fetched from.
+- **The chart**: with `web.enabled: false` the Ingress routes only `/v1`,
+  `/.well-known` and `/oauth` to the API. An enabled embedding adapter gets a
+  NetworkPolicy admitting only this installation's pods; set
+  `embeddingAdapter.restrictIngress: false` if something else calls it.
+- **The embedding adapter refuses a body over 16 MiB** or one that does not
+  arrive within a minute.
+- **The `nacre` command** no longer sends a stored sign-in to a different
+  `NACRE_API_URL`. Run `nacre login` against it, or set `NACRE_TOKEN`.
+- **A service account name or an address with control characters is refused.**
+  A notification reaches at most fifty addresses.
 
 ### 0.41.7 — asks nothing of an operator
 

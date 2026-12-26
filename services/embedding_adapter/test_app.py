@@ -909,6 +909,26 @@ class Rerank(unittest.TestCase):
         self.assertGreater(app.MAX_RERANK_TEXTS, 50)
 
 
+class BodyBounds(unittest.TestCase):
+    def _status(self, port: int, declared: str) -> bytes:
+        import socket
+
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(
+                f"POST /embeddings HTTP/1.1\r\nHost: x\r\nContent-Length: {declared}\r\n\r\n".encode()
+            )
+            return sock.recv(4096).split(b"\r\n")[0]
+
+    def test_a_negative_or_oversized_length_is_refused_before_it_is_read(self):
+        with running() as (port, _):
+            self.assertIn(b" 400 ", self._status(port, "-1"))
+            self.assertIn(b" 413 ", self._status(port, str(app.MAX_BODY_BYTES + 1)))
+
+    def test_a_silent_connection_is_not_kept(self):
+        # The class attribute is what the server applies per connection.
+        self.assertEqual(app.Handler.timeout, app.REQUEST_TIMEOUT_SECONDS)
+
+
 class Documentation(unittest.TestCase):
     """
     Every vendor this service routes to is in both places that list them.

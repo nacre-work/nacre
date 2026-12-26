@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 
 import { flag, integer, option, parse, UsageError } from '../args.js'
-import { ask, collect, eligible } from '../commands.js'
+import { ask, collect, eligible, readInside } from '../commands.js'
 import { configPath, loadSession, saveSession } from '../config.js'
 import { COMMANDS, HELP, run } from '../run.js'
 
@@ -631,5 +631,143 @@ describe('the access log', () => {
     const result = await run(['audit', '--result', 'maybe'], { env, clientFor: () => paged(1) })
 
     expect(result.code).toBe(2)
+  })
+})
+
+describe('a file swapped for a link after it was listed', () => {
+  const layout = () => {
+    const root = realpathSync(scratch())
+    const outside = scratch()
+    writeFileSync(join(outside, 'config.json'), 'SECRET')
+    mkdirSync(join(root, 'x'))
+    writeFileSync(join(root, 'x', 'config.json'), '{}')
+    return { root, outside }
+  }
+
+  it('is read while it is where it was', () => {
+    const { root } = layout()
+    expect(readInside(root, join(root, 'x', 'config.json'))).toBe('{}')
+  })
+
+  it('is refused when a parent directory now points outside', () => {
+    const { root, outside } = layout()
+    rmSync(join(root, 'x'), { recursive: true })
+    symlinkSync(outside, join(root, 'x'))
+
+    expect(() => readInside(root, join(root, 'x', 'config.json'))).toThrow(/inside/)
+  })
+
+  it('is refused when the file itself became a link', () => {
+    const { root, outside } = layout()
+    rmSync(join(root, 'x', 'config.json'))
+    symlinkSync(join(outside, 'config.json'), join(root, 'x', 'config.json'))
+
+    expect(() => readInside(root, join(root, 'x', 'config.json'))).toThrow()
+  })
+
+  it('is what ingest reads through, between the listing and the read', async () => {
+    const { root, outside } = layout()
+    writeFileSync(join(root, 'a.md'), 'first')
+    writeFileSync(join(root, 'x', 'notes.md'), 'mine')
+    writeFileSync(join(outside, 'notes.md'), 'SECRET')
+    const sent: string[] = []
+
+    const result = await run(['ingest', root, '--layer', 'x'], {
+      env: { HOME: scratch(), NACRE_API_URL: 'https://x', NACRE_TOKEN: 't' },
+      clientFor: () =>
+        ({
+          documents: {
+            add: async ({ content }: { content: string }) => {
+              sent.push(content)
+              // The swap, while the first document is being sent.
+              rmSync(join(root, 'x'), { recursive: true, force: true })
+              symlinkSync(outside, join(root, 'x'))
+              return { documentId: 'd', jobId: 'j', unchanged: true }
+            },
+          },
+        }) as never,
+    })
+
+    expect(sent).toEqual(['first'])
+    expect(result.code).toBe(1)
+  })
+})
+
+describe('what the server says, on a terminal', () => {
+  const env = { HOME: scratch(), NACRE_API_URL: 'https://x', NACRE_TOKEN: 't' }
+  const hostile = 'ok\u001b[2K\rforged\u009b1m\u202e'
+  // eslint-disable-next-line no-control-regex
+  const raw = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202e]/
+
+  it('escapes a title and a chunk in search results', async () => {
+    const result = await run(['search', 'q'], {
+      env,
+      clientFor: () =>
+        ({
+          search: async () => [{ score: 1, layer: 'l', title: `t\n${hostile}`, documentId: 'd', text: hostile }],
+        }) as never,
+    })
+
+    expect(result.output).not.toMatch(raw)
+    expect(result.output.split('\n')).toHaveLength(2)
+    expect(result.output).toContain('\\x1b')
+  })
+
+  it('escapes the access log, keys and values alike', async () => {
+    const result = await run(['audit'], {
+      env,
+      clientFor: () =>
+        ({
+          audit: {
+            read: async () => ({
+              items: [
+                {
+                  id: '1',
+                  occurredAt: 'now',
+                  actor: { type: 'user', id: 'u', label: hostile },
+                  surface: 'rest',
+                  client: null,
+                  action: 'search',
+                  target: { [hostile]: `x\nforged line` },
+                  detail: { layers: [hostile] },
+                  result: 'deny',
+                  requestId: null,
+                },
+              ],
+            }),
+          },
+        }) as never,
+    })
+
+    expect(result.output).not.toMatch(raw)
+    expect(result.output.split('\n')).toHaveLength(1)
+  })
+
+  it('escapes a refusal that quotes the server, and leaves --json as it was', async () => {
+    const failing = { layers: { list: async () => Promise.reject(new Error(`no: ${hostile}`)) } }
+    expect((await run(['layers'], { env, clientFor: () => failing as never })).output).not.toMatch(raw)
+
+    const json = await run(['layers', '--json'], {
+      env,
+      clientFor: () => ({ layers: { list: async () => [{ slug: 'a\nb' }] } }) as never,
+    })
+    expect(JSON.parse(json.output)).toEqual([{ slug: 'a\nb' }])
+  })
+})
+
+describe('a stored session and another installation', () => {
+  const env: NodeJS.ProcessEnv = { HOME: scratch() }
+  saveSession({ baseUrl: 'https://mine.example/', token: 'stored', refreshToken: 'r' }, env)
+
+  it('is not sent to the host the environment names', () => {
+    expect(loadSession({ ...env, NACRE_API_URL: 'https://other.example' })).toBeUndefined()
+  })
+
+  it('still works where the environment names the same one, or brings its own token', () => {
+    expect(loadSession({ ...env, NACRE_API_URL: 'https://mine.example' })?.token).toBe('stored')
+    expect(loadSession({ ...env, NACRE_API_URL: 'https://other.example', NACRE_TOKEN: 'k' })).toEqual({
+      baseUrl: 'https://other.example',
+      token: 'k',
+    })
   })
 })

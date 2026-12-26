@@ -15,6 +15,8 @@
  * Everything shown is the server's own sentence and facts, written from names
  * it resolved — never text the model typed — and drawn with `textContent`.
  */
+import { revealHidden } from '../../admin/src/skillfiles.js'
+
 import { call, clear, connect, el, mount, status } from './shared.js'
 
 interface Proposed {
@@ -106,13 +108,13 @@ async function main(): Promise<void> {
       status(root, 'The proposal could not be read.', 'error')
       return
     }
-    summary.textContent = value.proposed ?? ''
+    summary.textContent = revealHidden(value.proposed ?? '')
     summary.hidden = summary.textContent === ''
     clear(facts)
     for (const fact of value.details ?? []) {
       facts.append(
-        el('dt', fact.text === true ? { class: 'path' } : {}, fact.label),
-        el('dd', fact.text === true ? { class: 'text' } : {}, fact.value),
+        el('dt', fact.text === true ? { class: 'path' } : {}, revealHidden(fact.label)),
+        el('dd', fact.text === true ? { class: 'text' } : {}, revealHidden(fact.value)),
       )
     }
     facts.hidden = (value.details ?? []).length === 0

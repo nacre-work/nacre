@@ -47,6 +47,7 @@
     },
     {
       "email": "49699333+dependabot[bot]@users.noreply.github.com",
+      "github": "dependabot[bot]",
       "why": "Dependabot, opening the dependency and security updates enabled in this repository's settings; an owner reviews and merges each one."
     }
   ],

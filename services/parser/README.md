@@ -20,8 +20,13 @@ equivalent shows up this service gets swapped wholesale with no changes
 anywhere else.
 
 **What one request may hold, and for how long.** A fetch has a 60-second
-deadline over the whole page, not only a per-read timeout, because a server
-dripping one byte at a time stays inside any per-read timeout forever. At most
+deadline over all of it — connect, redirects, headers, chunk framing and body —
+enforced by shutting its sockets down, because a server dripping one byte at a
+time stays inside any per-read timeout forever. A redirect's body is never read,
+and a request body has 60 seconds to arrive. A binary document is extracted in a
+child process with 90 seconds and `NACRE_PARSER_EXTRACT_MEMORY_MB` of memory
+(1024 by default), so a file that makes a native extractor allocate or spin
+costs one refusal. At most
 eight documents are parsed at once. A request past that waits up to thirty
 seconds before reading its body, and is then answered `503`; the worker reads
 that as `unavailable` and tries again later rather than failing the document.

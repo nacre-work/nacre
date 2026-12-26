@@ -71,6 +71,7 @@ describe('shapes', () => {
     expect(looksLikeEmail('Dana')).toBe(false)
     expect(looksLikeEmail('dana@example')).toBe(false)
     expect(looksLikeEmail('two words@example.test')).toBe(false)
+    expect(looksLikeEmail('dana\u0001@example.test')).toBe(false)
   })
 })
 

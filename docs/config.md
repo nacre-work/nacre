@@ -48,6 +48,7 @@ NACRE_RERANKER_ENABLED=false          # true needs an endpoint; minimal has none
 NACRE_RERANK_CANDIDATES=50            # fetched from the index, cut to top_k after scoring
 NACRE_PARSER_ENDPOINT=http://parser:8090
 NACRE_PARSER_ALLOW_PRIVATE_URLS=      # read by the parser sidecar; see below
+NACRE_PARSER_EXTRACT_MEMORY_MB=1024   # read by the parser sidecar; see below
 NACRE_OAUTH_CONSENT_URL=              # optional; where a browser picks the agent
 
 # ─── the embedding adapter (`hosted` profile only, nothing has a default) ───
@@ -137,8 +138,12 @@ NACRE_EMA_ENABLED=false                # ID-JAG, commercial module; its trusted 
 # tools at all, and never needs the relay's password — the chart hands it that
 # one variable and nothing else. Unset everywhere, the notification tools are
 # not offered and nothing is sent.
-NACRE_SMTP_URL=                        # smtp:// or smtps://user:pass@host:port
+NACRE_SMTP_URL=                        # smtps://user:pass@host:port, or smtp:// with STARTTLS
 NACRE_MAIL_FROM=                       # the From: address; a relay refuses one it does not own
+# smtp:// requires STARTTLS: a server that does not offer it is sent nothing. A
+# relay that cannot (a local catcher, a sidecar on a private network) is named
+# so, `smtp://mailhog:1025?requireTLS=false`, and what goes to it, including a
+# password and recovery links, travels in the clear. Loopback needs no flag.
 
 NACRE_2FA_KEY=                         # base64 or hex, exactly 32 bytes
 
@@ -672,6 +677,10 @@ and the degradation is logged, which is the opposite of the rule for permissions
 failing closed would turn a cache restart into an outage. Nothing that decides
 access is ever read from here.
 
+`rediss://` connects over TLS and verifies the certificate against the host
+name; trust a private authority with `NODE_EXTRA_CA_CERTS`. `redis://` is
+plaintext. Any other scheme is refused at startup.
+
 It is not a queue. Indexing work is claimed from Postgres under a lease
 (`NACRE_INDEX_LEASE`), so a Redis loss cannot strand a document.
 
@@ -899,6 +908,18 @@ caller into the chooser of an outbound request's destination.
 It went undocumented from the day it was added, because the check that holds
 this reference against the code knew about TypeScript and the parser is Python.
 That is fixed on both sides: `lint:config` reads the sidecars now too.
+
+### `NACRE_PARSER_EXTRACT_MEMORY_MB`
+
+Read by the **parser sidecar**. The memory, in MiB, that extracting one binary
+document may take; `1024` by default, and `384` in the Helm chart
+(`parser.extractMemoryMb`), below the pod's 512 MiB limit.
+
+A PDF or an Office file is extracted in a child process with this bound and 90
+seconds. Past either, that document is refused and the parser carries on. Raise
+it, together with the container's own limit, if a large real document is refused
+with "could not be extracted within the parser's memory and time limits". A
+`.docx` of 200,000 paragraphs peaks near 370 MiB.
 
 ### The embedding adapter
 
@@ -1533,6 +1554,10 @@ Both override the stored session in `~/.config/nacre/config.json`, which is what
 laptop a person signs in and the file renews itself, and in CI there is no
 terminal to sign in from and nothing that could write a renewed token down, so
 the environment is the whole session.
+
+The stored tokens are sent only to the installation they were issued by: with
+`NACRE_API_URL` naming a different one and no `NACRE_TOKEN`, the command reports
+that nobody is signed in.
 
 `NACRE_TOKEN` set on its own is a complete session — the file's refresh token is
 deliberately **not** paired with it. Renewing would produce a token with nowhere

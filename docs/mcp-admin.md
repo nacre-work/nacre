@@ -293,8 +293,10 @@ sees who else received it.
 
 **Thirty an hour per organization**, agents and rules together, counted in the
 statement that queues one under a per-organization lock. Over it, applying is
-refused with that sentence; a rule's message is held and found again on a later
-pass rather than lost. Fifty rules per organization.
+refused with that sentence. One message goes to at most fifty addresses, the
+named ones first; a rule's message is held and found again on a later
+pass rather than lost. Sending checks again: a message whose connection has been
+revoked, or whose approver has been disabled, is dropped. Fifty rules per organization.
 
 **Alert rules** are answered from what the database already records — skill
 versions, the access log, the documents table — so none needs a hook in the code

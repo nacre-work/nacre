@@ -170,10 +170,6 @@ const EXEMPT = {
   ],
   'packages/worker/src/notify.ts': [
     [
-      'SELECT id, org_id, kind, layer_id, threshold, window_minutes',
-      "acrossOrganizations: every organization's alert rules, each evaluated against its own organization",
-    ],
-    [
       "UPDATE notifications n SET status = 'sending'",
       'acrossOrganizations: the outbox is claimed whichever organization queued it; the address is read from its own organization',
     ],

@@ -1072,6 +1072,16 @@ class Reader {
    * first — which is this repository's standing answer to a fix that landed in
    * one place and not in its sibling.
    */
+  /** `redis://` or `rediss://`, and nothing that would be read as one of them. */
+  redis(key: string): string {
+    const raw = this.required(key)
+    if (raw !== '' && !/^rediss?:$/.test(safeProtocol(raw))) {
+      // Not echoed: this URL carries the password.
+      this.problems.push(`${key} must be a redis:// or rediss:// URL, for example redis://redis:6379/0`)
+    }
+    return raw
+  }
+
   url(key: string, { required = true } = {}): string {
     const raw = required ? this.required(key) : (this.optional(key) ?? '')
     if (raw === '') return ''
@@ -1189,7 +1199,7 @@ export function loadConfig(env: Env = process.env): Config {
     qdrantShards: r.number('NACRE_QDRANT_SHARDS', 1, { min: 1, max: 1024 }),
     qdrantReplicationFactor: r.number('NACRE_QDRANT_REPLICATION_FACTOR', 1, { min: 1, max: 16 }),
     vectorTenancy: r.oneOf('NACRE_VECTOR_TENANCY', ['collection', 'shared'] as const, 'collection'),
-    redisUrl: r.required('NACRE_REDIS_URL'),
+    redisUrl: r.redis('NACRE_REDIS_URL'),
 
     // Still validated as a URL when it is set — an unparseable one is a
     // refusal here, not a surprise inside `init`.

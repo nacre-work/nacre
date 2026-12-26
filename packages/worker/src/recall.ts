@@ -114,6 +114,8 @@ export interface RecallPorts {
   finishIfDone(orgId: string, layerId: string, shadowVector: string): Promise<boolean>
   /** End the reindex at `failed`, with a reason a person can act on. */
   fail(target: RecallTarget, reason: string): Promise<void>
+  /** The check could not run; `due` must not hand the same layer out first. */
+  defer(target: RecallTarget): Promise<void>
   onChecked(target: RecallTarget, verdict: RecallVerdict): void
   onError(target: RecallTarget, error: unknown): void
 }
@@ -253,6 +255,7 @@ export async function recallOnce(
       // retry in the worker.
       errored++
       ports.onError(target, error)
+      await ports.defer(target).catch((cause: unknown) => ports.onError(target, cause))
     }
   }
 

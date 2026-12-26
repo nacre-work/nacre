@@ -652,6 +652,17 @@ describe('the administrative surface', () => {
     expect(event?.detail.key_prefix).toBe('nacre_sk_abcd1234')
   })
 
+  it('refuses a name carrying control characters', async () => {
+    for (const name of ['ci\nbot', 'ci\u001b[2Kbot', 'ci\u0085bot']) {
+      const res = await fetch(`${base}/v1/service-accounts`, {
+        method: 'POST',
+        headers: await adminAuth(),
+        body: JSON.stringify({ name }),
+      })
+      expect(res.status, JSON.stringify(name)).toBe(400)
+    }
+  })
+
   it('a key never reaches the idempotency cache', async () => {
     cached.length = 0
 

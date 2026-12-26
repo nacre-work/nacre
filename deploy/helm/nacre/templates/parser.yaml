@@ -53,6 +53,8 @@ spec:
           env:
             - name: PORT
               value: "8090"
+            - name: NACRE_PARSER_EXTRACT_MEMORY_MB
+              value: {{ .Values.parser.extractMemoryMb | quote }}
             {{- if .Values.parser.allowPrivateUrls }}
             # Off by default. On, the parser may fetch private and link-local
             # addresses on ingest-by-URL — an SSRF surface opened deliberately

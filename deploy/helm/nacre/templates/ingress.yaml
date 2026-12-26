@@ -39,11 +39,12 @@ spec:
                 name: {{ include "nacre.fullname" . }}-mcp
                 port: { name: http }
           {{- end }}
+          {{- if .Values.web.enabled }}
           - path: /
             pathType: Prefix
             backend:
               service:
-                # The console when this chart deploys it, and the API otherwise.
+                # The console.
                 #
                 # nginx there serves the bundle and proxies `/v1` and
                 # `/.well-known` to the API, which is what makes the browser's
@@ -51,11 +52,19 @@ spec:
                 # same-origin is not a convenience, it is the only arrangement
                 # that works. Pointing `/` straight at the API instead would
                 # serve a JSON 404 at the address a person types.
-                {{- if .Values.web.enabled }}
                 name: {{ include "nacre.fullname" . }}-web
                 port: { number: 80 }
-                {{- else }}
-                name: {{ include "nacre.fullname" . }}-api
+          {{- else }}
+          # Without the console the API takes the traffic itself, by the paths
+          # it serves and never by `/`: it answers `/metrics` too, with no token
+          # unless `metrics.existingSecret` is set, and this Ingress is public.
+          {{- range (list "/v1" "/.well-known" "/oauth") }}
+          - path: {{ . }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "nacre.fullname" $ }}-api
                 port: { name: http }
-                {{- end }}
+          {{- end }}
+          {{- end }}
 {{- end }}
