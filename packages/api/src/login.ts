@@ -166,6 +166,13 @@ export interface LoginDeps {
   readonly refreshTokenTtl: number
   readonly role?: string
   /**
+   * How many organizations a sign-in with no slug looks in. A seam for the
+   * test of the bound: proving it with `MAX_UNSCOPED_ORG_SCAN` itself takes
+   * more organizations than that in a database every other test file shares,
+   * and their no-slug sign-ins then miss whatever fell past the bound.
+   */
+  readonly maxUnscopedOrgScan?: number
+  /**
    * The second factor, when the deployment has a key to seal one with.
    *
    * Absent, `login` issues tokens as it always did — which is what every
@@ -749,7 +756,7 @@ export class Login {
     // with how many tenants exist rather than staying bounded.
     const orgIds = await this.allOrgIds()
     const found: UserRow[] = []
-    for (const orgId of orgIds.slice(0, MAX_UNSCOPED_ORG_SCAN)) {
+    for (const orgId of orgIds.slice(0, this.deps.maxUnscopedOrgScan ?? MAX_UNSCOPED_ORG_SCAN)) {
       const row = await this.userIn(orgId, email)
       if (row !== undefined) found.push(row)
     }

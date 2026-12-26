@@ -2,7 +2,7 @@ import { createPool } from '@nacre.work/core'
 import type { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { Login, MAX_UNSCOPED_ORG_SCAN } from '../login.js'
+import { Login } from '../login.js'
 
 /**
  * A no-slug login (or password reset) opens one scoped transaction per
@@ -26,11 +26,11 @@ const SECRET = new TextEncoder().encode('s'.repeat(32))
 const ISSUER = 'https://scan.test'
 const AUDIENCE = 'scan'
 
-// Comfortably more than the bound, so a scan that ignored it would still
-// show up as a difference from `MAX_UNSCOPED_ORG_SCAN + 1` (the bound's own
-// transactions, plus the one that reads `organizations` itself).
-const EXTRA_ORGS = 10
-const TOTAL_ORGS = MAX_UNSCOPED_ORG_SCAN + EXTRA_ORGS
+// A small bound of its own, and a few organizations past it. The bound used to
+// be the real one, which took more than five hundred organizations in the shared
+// database and failed other files' no-slug sign-ins while they existed.
+const BOUND = 3
+const TOTAL_ORGS = BOUND + 3
 
 let pool: Pool
 let login: Login
@@ -74,39 +74,26 @@ when('the no-slug login path bounds how many organizations it scans', () => {
       accessTokenTtl: 900,
       refreshTokenTtl: 3600,
       role: 'nacre_app',
+      maxUnscopedOrgScan: BOUND,
     })
   })
 
   afterAll(async () => {
-    // Deleted rather than left in place, unlike most of this file's
-    // siblings: this test's whole point is to push the total organization
-    // count *past* the bound, and unlike a handful of dummy rows, that is
-    // not something the next no-slug login test here (or any other) should
-    // have to share a database with. A fresh pool, never the one `connect`
-    // was wrapped on above — ending a pool whose `connect` is still counting
-    // is not what this cleanup is testing.
-    const cleanup = createPool({ connectionString: url as string })
-    try {
-      await cleanup.query('DELETE FROM organizations WHERE slug LIKE $1', ['login-scan-fixed-%'])
-    } finally {
-      await cleanup.end()
-    }
     await pool?.end()
   })
 
-  it('opens at most MAX_UNSCOPED_ORG_SCAN scoped connections for a non-matching email', async () => {
+  it('opens no more than the bound of scoped connections for a non-matching email', async () => {
     connects = 0
     const outcome = await login.login({ email: 'nobody-matches-anything@login-scan.test', password: 'x' })
     expect(outcome).toBeUndefined()
 
     // One connection reads `organizations` itself (allOrgIds), and at most
-    // MAX_UNSCOPED_ORG_SCAN more — one per organization scanned — however
+    // BOUND more — one per organization scanned — however
     // many organizations actually exist. Before this fix, a non-matching
     // email opened one connection per organization unconditionally: with
     // TOTAL_ORGS organizations beyond the bound, that would be well past
     // this number.
-    expect(connects).toBeLessThanOrEqual(MAX_UNSCOPED_ORG_SCAN + 1)
-    expect(connects).toBeGreaterThan(0)
+    expect(connects).toBe(BOUND + 1)
   })
 
   it('takes as many for an address in two organizations as for one in none', async () => {

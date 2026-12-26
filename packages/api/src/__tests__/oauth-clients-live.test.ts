@@ -105,6 +105,12 @@ const session = async (userId: string): Promise<string> => {
     .sign(KEY)
 }
 
+/**
+ * An address no earlier run has used, since a limit window outlives its run.
+ * The /64 is what varies: IPv6 callers are counted by it.
+ */
+const freshAddress = (): string => `2001:db8:${randomBytes(2).toString('hex')}:${randomBytes(2).toString('hex')}::1`
+
 const authorize = (clientId: string, redirectUri: string): Promise<Response> =>
   fetch(
     `${base}/oauth/authorize?${new URLSearchParams({
@@ -115,7 +121,8 @@ const authorize = (clientId: string, redirectUri: string): Promise<Response> =>
       code_challenge_method: 'S256',
       state: 's',
     }).toString()}`,
-    { redirect: 'manual', headers: { 'x-forwarded-for': `198.51.100.${String(Math.floor(Math.random() * 200))}` } },
+    // A stale document spends the registration budget of the address that asked.
+    { redirect: 'manual', headers: { 'x-forwarded-for': freshAddress() } },
   )
 
 const register = (from: string): Promise<Response> =>
@@ -199,7 +206,7 @@ when('client registration, metadata documents and per-caller limits', () => {
 
   describe('POST /oauth/register', () => {
     it('is limited per client address, with the wait in the answer', async () => {
-      const from = `203.0.113.${String(Math.floor(Math.random() * 250))}`
+      const from = freshAddress()
       for (let i = 0; i < 3; i++) expect((await register(from)).status).toBe(201)
 
       const refused = await register(from)
@@ -213,7 +220,7 @@ when('client registration, metadata documents and per-caller limits', () => {
 
       // Another address is untouched: the limit is on a source, not on the
       // endpoint, so one noisy caller does not close registration for everyone.
-      expect((await register(`192.0.2.${String(Math.floor(Math.random() * 250))}`)).status).toBe(201)
+      expect((await register(freshAddress())).status).toBe(201)
     })
   })
 
@@ -320,7 +327,11 @@ when('client registration, metadata documents and per-caller limits', () => {
           body: JSON.stringify(body),
         })
 
-      const before = await pool.query('SELECT count(*) FROM oauth_authorizations')
+      // This person's codes and nobody else's: other files run beside this one
+      // against the same database, and a count of the whole table moves under
+      // the case for reasons that are theirs.
+      const codes = () => pool.query('SELECT count(*) FROM oauth_authorizations WHERE approved_by = $1', [person])
+      const before = await codes()
 
       const approve = await postConsent({
         client_id: DOCUMENT_ID,
@@ -340,7 +351,7 @@ when('client registration, metadata documents and per-caller limits', () => {
       // Neither decision minted a code for the dropped redirect URI — the
       // defect's whole mechanism, and the one thing a status code alone
       // does not rule out.
-      const after = await pool.query('SELECT count(*) FROM oauth_authorizations')
+      const after = await codes()
       expect(after.rows[0]).toEqual(before.rows[0])
 
       // The control: once the document is reachable again and still lists
@@ -382,7 +393,7 @@ when('client registration, metadata documents and per-caller limits', () => {
 
   describe('last_seen_at', () => {
     it('is written by an authorization that could reach a consent screen, and only by one', async () => {
-      const created = (await (await register(`198.18.0.${String(Math.floor(Math.random() * 250))}`)).json()) as {
+      const created = (await (await register(freshAddress())).json()) as {
         client_id: string
       }
       expect((await row(created.client_id))?.last_seen_at).toBeNull()
