@@ -1,4 +1,4 @@
-import { activeResolver, withOrg, type Permission, type PrincipalType } from '@nacre.work/core'
+import { activeResolver, canonicalId, withOrg, type Permission, type PrincipalType } from '@nacre.work/core'
 import type { Pool } from 'pg'
 
 import { contextFor, type PrincipalsCache } from './adapters.js'
@@ -87,7 +87,9 @@ export class PostgresAccess {
    * who has left could reach is asking the question this exists for, and
    * their grants still stand until somebody removes them.
    */
-  async effective(auth: AuthContext, subject: AccessSubject): Promise<EffectiveAccess | undefined> {
+  async effective(auth: AuthContext, requested: AccessSubject): Promise<EffectiveAccess | undefined> {
+    // The subject becomes a principal reference compared with grants as text.
+    const subject: AccessSubject = { type: requested.type, id: canonicalId(requested.id) }
     if (!administers(auth)) return undefined
 
     return withOrg(

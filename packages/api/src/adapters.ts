@@ -2,8 +2,10 @@ import {
   admitEmbeddingEndpoint,
   boundAuditEvent,
   boundedJson,
+  canonicalId,
   egressFetch,
   embeddingResponseLimit,
+  includesId,
   endpointOrigin,
   type AddressResolver,
   buildFilter,
@@ -195,8 +197,9 @@ export class PostgresDocuments implements Documents {
    * would do for tenancy; only the third does anything about permissions
    * inside a tenant, and it is the one that was missing.
    */
-  async read(auth: AuthContext, documentId: string): Promise<DocumentView | undefined> {
+  async read(auth: AuthContext, requested: string): Promise<DocumentView | undefined> {
     const orgId = auth.orgId
+    const documentId = canonicalId(requested)
     // A malformed id must not reach Postgres as a cast error — an error
     // distinguishable from "not found" is an oracle for the id format.
     if (!/^[0-9a-f-]{36}$/i.test(documentId)) return undefined
@@ -247,9 +250,9 @@ export class PostgresDocuments implements Documents {
         // document has to sit in a layer the plan reached, or be named
         // explicitly by a document-scoped grant — and not be denied by one.
         if (plan.kind === 'scoped') {
-          if (plan.deniedDocs.includes(documentId)) return undefined
+          if (includesId(plan.deniedDocs, documentId)) return undefined
           const reachable =
-            plan.layers.includes(row.layer_id) || plan.extraDocs.includes(documentId)
+            plan.layers.includes(row.layer_id) || includesId(plan.extraDocs, documentId)
           if (!reachable) return undefined
         }
 
@@ -366,7 +369,8 @@ export class PostgresDocuments implements Documents {
    * way round: an operator whose retry answered `404` would go looking for a
    * document that is sitting in front of them.
    */
-  async retry(auth: AuthContext, documentId: string): Promise<RetryOutcome> {
+  async retry(auth: AuthContext, requested: string): Promise<RetryOutcome> {
+    const documentId = canonicalId(requested)
     if (!/^[0-9a-f-]{36}$/i.test(documentId)) return 'unreachable'
 
     return withOrg(
@@ -390,8 +394,8 @@ export class PostgresDocuments implements Documents {
         if (!withinDelegation(auth, layerId, 'write')) return 'unreachable'
 
         if (plan.kind === 'scoped') {
-          if (plan.deniedDocs.includes(documentId)) return 'unreachable'
-          if (!plan.layers.includes(layerId) && !plan.extraDocs.includes(documentId)) {
+          if (includesId(plan.deniedDocs, documentId)) return 'unreachable'
+          if (!plan.layers.includes(layerId) && !includesId(plan.extraDocs, documentId)) {
             return 'unreachable'
           }
         }
@@ -416,9 +420,10 @@ export class PostgresDocuments implements Documents {
 
   async updateMetadata(
     auth: AuthContext,
-    documentId: string,
+    requested: string,
     metadata: Metadata,
   ): Promise<boolean> {
+    const documentId = canonicalId(requested)
     if (!/^[0-9a-f-]{36}$/i.test(documentId)) return false
 
     return withOrg(
@@ -450,8 +455,8 @@ export class PostgresDocuments implements Documents {
           // deniedDocs first, as on the delete path: a deny beats an allow at
           // any depth, and checking only `layers` would let a document inside
           // an allowed layer be retagged despite an explicit deny on it.
-          if (plan.deniedDocs.includes(documentId)) return false
-          if (!plan.layers.includes(layerId) && !plan.extraDocs.includes(documentId)) return false
+          if (includesId(plan.deniedDocs, documentId)) return false
+          if (!plan.layers.includes(layerId) && !includesId(plan.extraDocs, documentId)) return false
         }
 
         await client.query(
@@ -1221,7 +1226,7 @@ export class NacreIngest implements Ingest {
     client: import('pg').PoolClient,
     auth: AuthContext,
     layerSlug: string,
-  ): Promise<string | undefined> {
+  ): Promise<{ readonly id: string; readonly denied: readonly string[] } | undefined> {
     const principals = await principalsFor(client, auth, this.deps.principalsCache)
     const grants = await loadGrants(client, auth.orgId, principals)
     const tree = await loadScopeTree(
@@ -1262,8 +1267,8 @@ export class NacreIngest implements Ingest {
 
     // A layer that exists but is not writable and a layer that does not exist
     // return the same thing, so the caller cannot tell them apart.
-    if (plan.kind === 'all') return id
-    return plan.layers.includes(id) ? id : undefined
+    if (plan.kind === 'all') return { id, denied: [] }
+    return plan.layers.includes(id) ? { id, denied: plan.deniedDocs } : undefined
   }
 
   /**
@@ -1285,8 +1290,22 @@ export class NacreIngest implements Ingest {
       this.pool,
       auth.orgId,
       async (client) => {
-        const layerId = await this.writableLayer(client, auth, request.layer)
-        if (layerId === undefined) return undefined
+        const writable = await this.writableLayer(client, auth, request.layer)
+        if (writable === undefined) return undefined
+        const layerId = writable.id
+
+        // Ingest is an update when the `external_id` is taken, so a deny on
+        // that document applies here as it does to delete, retry and the
+        // metadata patch. Asked before anything is stored, and of a deleted row
+        // too, which this upsert would bring back. The refusal is the layer's
+        // own: a denied document and one that does not exist look alike.
+        if (writable.denied.length > 0) {
+          const { rows: existing } = await client.query<{ id: string }>(
+            'SELECT id FROM documents WHERE org_id = $1 AND layer_id = $2 AND external_id = $3',
+            [auth.orgId, layerId, request.externalId],
+          )
+          if (existing[0] !== undefined && includesId(writable.denied, existing[0].id)) return undefined
+        }
 
         const inline = request.content !== undefined
         const binary = request.bytes !== undefined
@@ -1484,7 +1503,8 @@ export class NacreIngest implements Ingest {
     )
   }
 
-  async remove(auth: AuthContext, documentId: string): Promise<boolean> {
+  async remove(auth: AuthContext, requested: string): Promise<boolean> {
+    const documentId = canonicalId(requested)
     if (!/^[0-9a-f-]{36}$/i.test(documentId)) return false
 
     return withOrg(
@@ -1535,8 +1555,8 @@ export class NacreIngest implements Ingest {
           // deny on it. The read path already honoured this — buildFilter emits
           // must_not from the same list — so this was the write path drifting
           // away from the read path rather than a rule nobody had implemented.
-          if (plan.deniedDocs.includes(documentId)) return false
-          if (!plan.layers.includes(layerId) && !plan.extraDocs.includes(documentId)) return false
+          if (includesId(plan.deniedDocs, documentId)) return false
+          if (!plan.layers.includes(layerId) && !includesId(plan.extraDocs, documentId)) return false
         }
 
         // The index first, then the row — the reverse of ingest, and the order
@@ -1587,8 +1607,9 @@ export class PostgresJobs implements Jobs {
     private readonly principalsCache?: PrincipalsCache,
   ) {}
 
-  async read(auth: AuthContext, jobId: string): Promise<Job | undefined> {
+  async read(auth: AuthContext, requested: string): Promise<Job | undefined> {
     const orgId = auth.orgId
+    const jobId = canonicalId(requested)
     if (!/^[0-9a-f-]{36}$/i.test(jobId)) return undefined
 
     return withOrg(
@@ -1643,8 +1664,8 @@ export class PostgresJobs implements Jobs {
           if (!withinDelegation(auth, row.layer_id, permission)) return false
           if (plan.kind === 'none') return false
           if (plan.kind === 'all') return true
-          if (plan.deniedDocs.includes(jobId)) return false
-          return plan.layers.includes(row.layer_id) || plan.extraDocs.includes(jobId)
+          if (includesId(plan.deniedDocs, jobId)) return false
+          return plan.layers.includes(row.layer_id) || includesId(plan.extraDocs, jobId)
         }
         if (!reaches(readable, 'read') && !reaches(writable, 'write')) return undefined
 
@@ -3184,7 +3205,7 @@ export class PostgresAuditReader implements AuditReader {
       )
     }
     if (query.documentId !== undefined) {
-      const id = bind(query.documentId)
+      const id = bind(canonicalId(query.documentId))
       where.push(`(target->>'document_id' = ${id} OR target->'returned_docs' ? ${id})`)
     }
     if (query.client !== undefined) where.push(`client = ${bind(query.client)}`)

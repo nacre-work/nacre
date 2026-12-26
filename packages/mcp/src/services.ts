@@ -32,6 +32,7 @@ import {
   vectorStoreOptions,
   withOrg,
   type Config,
+  canonicalId,
 } from '@nacre.work/core'
 import { postgresVerification, TICKET_TTL_SECONDS, uploadDescriptor, type UploadTicketStore } from '@nacre.work/api'
 import type { Pool } from 'pg'
@@ -289,7 +290,7 @@ export function buildServices(
     auth: AuthContext,
     args: Record<string, unknown>,
   ): Promise<string | undefined> => {
-    if (typeof args.document_id === 'string' && args.document_id !== '') return args.document_id
+    if (typeof args.document_id === 'string' && args.document_id !== '') return canonicalId(args.document_id)
 
     const externalId = args.external_id
     const layer = args.layer

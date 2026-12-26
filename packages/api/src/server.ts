@@ -55,6 +55,7 @@ import {
   writeSkillZip,
   type SkillFiles,
   namesAdminResource,
+  canonicalId,
 } from '@nacre.work/core'
 
 import {
@@ -2722,7 +2723,9 @@ function pathMatch(pattern: RegExp, instance: string): RegExpExecArray | null {
   try {
     for (let i = 1; i < matched.length; i += 1) {
       const raw = matched[i]
-      if (raw !== undefined) matched[i] = decodeURIComponent(raw)
+      // Ids in their one spelling, so the deny list, the index and the access
+      // log all see the id the database returns. See `canonicalId`.
+      if (raw !== undefined) matched[i] = canonicalId(decodeURIComponent(raw))
     }
     return matched
   } catch {

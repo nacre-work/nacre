@@ -173,6 +173,7 @@ export {
   readBounded,
   rerankResponseLimit,
 } from './bounded.js'
+export { canonicalId, includesId } from './ids.js'
 export { egressFetch, EgressRefused, publicOnlyLookup, type EgressPolicy, type LookupAll } from './egress-fetch.js'
 export { documentKey, S3, S3Error } from './s3.js'
 export type { S3Options } from './s3.js'

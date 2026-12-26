@@ -58,6 +58,7 @@
     "lint:embed-egress": "node scripts/check-embed-egress.mjs",
     "lint:bounded-response": "node scripts/check-bounded-response.mjs",
     "lint:audit-bounds": "node scripts/check-audit-bounds.mjs",
+    "lint:id-case": "node scripts/check-id-case.mjs",
     "lint:image-packages": "node scripts/check-image-packages.mjs",
     "lint:published": "node scripts/check-published-manifests.mjs",
     "lint:audit-target": "node scripts/check-audit-target.mjs",
