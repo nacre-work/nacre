@@ -580,9 +580,10 @@ def _limit_child() -> None:
         pass
 
 
-def _extract_child(declared: str) -> None:
-    """The child's whole life: bytes on stdin, one JSON line on stdout."""
+def _extract_child() -> None:
+    """The child's whole life: the type and the bytes on stdin, one JSON line on stdout."""
     _limit_child()
+    declared = sys.stdin.buffer.readline().decode("utf-8").rstrip("\n")
     try:
         answer = {"ok": parse_document(sys.stdin.buffer.read(), declared)}
     except ParseError as error:
@@ -592,7 +593,7 @@ def _extract_child(declared: str) -> None:
 
 def parse_isolated(raw: bytes, declared: str) -> dict:
     """`parse_document`, in a process that may die without taking this one."""
-    command = [sys.executable, "-I", os.path.abspath(__file__), "--extract", declared]
+    command = [sys.executable, "-I", os.path.abspath(__file__), "--extract"]
     environment = dict(os.environ)
     # Each extractor thread costs a stack out of the memory bound, and by
     # default there is one per host core.
@@ -600,7 +601,9 @@ def parse_isolated(raw: bytes, declared: str) -> dict:
     try:
         child = subprocess.run(  # noqa: S603 - our own file, no shell
             command,
-            input=raw,
+            # The declared type travels with the bytes and never on the command
+            # line: it is a request header, however well it was checked.
+            input=declared.encode("utf-8") + b"\n" + raw,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=EXTRACT_TIMEOUT_SECONDS,
@@ -796,7 +799,7 @@ def serve() -> None:
 if __name__ == "__main__":
     # Only the extraction child runs this file as a script; the service is
     # `python -m services.parser`.
-    if len(sys.argv) == 3 and sys.argv[1] == "--extract":
-        _extract_child(sys.argv[2])
+    if len(sys.argv) == 2 and sys.argv[1] == "--extract":
+        _extract_child()
     else:
         raise SystemExit("run this service as: python -m services.parser")
