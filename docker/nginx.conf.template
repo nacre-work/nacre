@@ -115,6 +115,16 @@ server {
         return 400;
     }
 
+    # The same hole with other spellings. nginx picks a location by the path
+    # after merging slashes and decoding `%2F`, and forwards the path as it
+    # arrived — so `//v1/metrics` and `/v1%2Fa/../metrics` match `location /v1/`
+    # and are read by the API as `/metrics`. No path this product serves starts
+    # with `//` or carries an encoded slash; a query string may, and is left
+    # alone. The API asks for the exact path on its own side too.
+    if ($request_uri ~* "^(//|[^?]*%2f)") {
+        return 400;
+    }
+
     # Resolved per request, and that is a fix rather than a preference.
     #
     # nginx resolves a *literal* upstream name once, at load, and caches the

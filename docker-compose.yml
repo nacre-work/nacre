@@ -135,10 +135,18 @@ services:
     # rather than an override file. The container side is fixed: PORT, the
     # probes and every in-network reference agree on it, and none of them care
     # what the host publishes.
-    ports: ["${NACRE_API_HOST_PORT:-8080}:8080"]
+    # Loopback by default. The sign-in and registration limits count per client,
+    # which behind `web` means reading the address nginx appended — and a port
+    # published beside the proxy lets a direct caller write that header itself.
+    # Everything this API serves is on the `web` port as well. Setting
+    # NACRE_API_BIND=0.0.0.0 publishes it, and then NACRE_TRUST_PROXY=0 is the
+    # honest value.
+    ports: ["${NACRE_API_BIND:-127.0.0.1}:${NACRE_API_HOST_PORT:-8080}:8080"]
     environment:
       <<: *config
       PORT: 8080
+      # One proxy, `web`. A TLS terminator in front of `web` makes it two.
+      NACRE_TRUST_PROXY: ${NACRE_TRUST_PROXY:-1}
       # No NACRE_OAUTH_CONSENT_URL, and its absence is the setting.
       #
       # This used to default it to `http://localhost:8082/#/consent`, because the

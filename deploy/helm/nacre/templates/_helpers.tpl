@@ -517,7 +517,11 @@ audience and lifetimes, because all three call loadConfig, which requires them.
 - name: NACRE_RATE_CLIENT_REGISTRATION_PER_HOUR
   value: {{ .Values.limits.clientRegistrationPerHour | quote }}
 - name: NACRE_TRUST_PROXY
+  {{- if kindIs "invalid" .Values.limits.trustProxy }}
+  value: {{ add (ternary 1 0 .Values.web.enabled) (ternary 1 0 .Values.ingress.enabled) | quote }}
+  {{- else }}
   value: {{ .Values.limits.trustProxy | quote }}
+  {{- end }}
 - name: NACRE_MAX_DOCUMENT_BYTES
   value: {{ .Values.limits.maxDocumentBytes | quote }}
 {{- if .Values.metrics.existingSecret }}
