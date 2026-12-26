@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual } from 'node:crypto'
 
+import { spendResetTokens } from './reset-tokens.js'
 import {
   admitSignIn,
   hashPassword,
@@ -17,6 +18,7 @@ import type { Pool, PoolClient } from 'pg'
 // A type only, and therefore no cycle: the store imports nothing from here.
 // Restating its shape would be a second answer about what a ceremony needs.
 import type { WebAuthnAssertionOptions } from './second-factor.js'
+import { endAccessOnPasswordChange } from './sessions.js'
 import type { SignInContext } from '@nacre.work/core'
 
 /**
@@ -191,6 +193,8 @@ export interface SecondFactorGate {
    * connection timeout — a deadlock once the pool is saturated, not a delay.
    */
   required(orgId: string, userId: string, on?: PoolClient): Promise<boolean>
+  /** The ids of the confirmed factors, which an enrolment challenge is bound to. */
+  confirmedIds(orgId: string, userId: string, on?: PoolClient): Promise<readonly string[]>
   verify(orgId: string, userId: string, code: string): Promise<boolean>
   beginWebAuthnAssertion(orgId: string, userId: string): Promise<WebAuthnAssertionOptions | undefined>
   verifyWebAuthnAssertion(orgId: string, userId: string, response: WebAuthnProof): Promise<boolean>
@@ -361,15 +365,26 @@ export class Login {
 
     // The only moment the plaintext exists, so the only moment a stored hash
     // made with weaker parameters can be brought up to date.
+    let current = candidate
     if (needsRehash(candidate.password_hash)) {
       const rehashed = await hashPassword(request.password)
-      await withOrg(
+      // Conditional on the hash that was verified: the scrypt above takes long
+      // enough for a reset to land, and writing over it would put the old
+      // password back.
+      const written = await withOrg(
         this.deps.pool,
         candidate.org_id,
-        (client) =>
-          client.query('UPDATE users SET password_hash = $1 WHERE id = $2', [rehashed, candidate.id]),
+        async (client) =>
+          (
+            await client.query('UPDATE users SET password_hash = $1 WHERE id = $2 AND password_hash = $3', [
+              rehashed,
+              candidate.id,
+              candidate.password_hash,
+            ])
+          ).rowCount === 1,
         this.scope,
-      ).catch(() => undefined)
+      ).catch(() => false)
+      if (written) current = { ...candidate, password_hash: rehashed }
     }
 
     /*
@@ -384,12 +399,12 @@ export class Login {
     if (this.deps.secondFactors !== undefined && (await this.deps.secondFactors.required(candidate.org_id, candidate.id))) {
       return {
         kind: 'second-factor',
-        challenge: await this.challenge(candidate, 'second-factor', CHALLENGE_SECONDS),
+        challenge: await this.challenge(current, 'second-factor', CHALLENGE_SECONDS),
         expiresIn: CHALLENGE_SECONDS,
       }
     }
 
-    return this.issue(candidate, undefined, 'password')
+    return this.issue(current, undefined, 'password')
   }
 
   /**
@@ -404,9 +419,14 @@ export class Login {
    * well, the code is single-use through `last_step`, and a person holding both
    * has finished signing in anyway.
    */
-  private async challenge(user: UserRow, purpose: ChallengePurpose, seconds: number): Promise<string> {
+  private async challenge(
+    user: UserRow,
+    purpose: ChallengePurpose,
+    seconds: number,
+    stamp?: string,
+  ): Promise<string> {
     const now = this.clock
-    return new SignJWT({ org: user.org_id, purpose })
+    return new SignJWT({ org: user.org_id, purpose, ...(stamp === undefined ? {} : { stamp }) })
       .setProtectedHeader({
         alg: this.deps.algorithm ?? 'HS256',
         ...(this.deps.keyId === undefined ? {} : { kid: this.deps.keyId }),
@@ -488,7 +508,7 @@ export class Login {
   private async readChallenge(
     challenge: string,
     purpose: ChallengePurpose,
-  ): Promise<{ readonly orgId: string; readonly userId: string } | undefined> {
+  ): Promise<{ readonly orgId: string; readonly userId: string; readonly stamp?: string } | undefined> {
     try {
       const { payload } = await jwtVerify(challenge, this.verificationKey, {
         issuer: this.deps.issuer,
@@ -501,7 +521,11 @@ export class Login {
       if (payload.purpose !== purpose || typeof payload.sub !== 'string' || typeof payload.org !== 'string') {
         return undefined
       }
-      return { orgId: payload.org, userId: payload.sub }
+      return {
+        orgId: payload.org,
+        userId: payload.sub,
+        ...(typeof payload.stamp === 'string' ? { stamp: payload.stamp } : {}),
+      }
     } catch {
       return undefined
     }
@@ -518,7 +542,28 @@ export class Login {
   async readEnrolmentChallenge(
     challenge: string,
   ): Promise<{ readonly orgId: string; readonly userId: string } | undefined> {
-    return this.readChallenge(challenge, 'enrol')
+    const who = await this.readChallenge(challenge, 'enrol')
+    if (who === undefined) return undefined
+    const user = await this.userById(who.orgId, who.userId)
+    if (user === undefined || user.disabled_at !== null) return undefined
+    // Good only while the account is as it was when the challenge was minted.
+    // A password changed since means whoever holds it may no longer know it; a
+    // factor added since — the owner's, or the one this challenge already
+    // bought — means enrolling with it would go round that factor. The second
+    // half is also what makes the challenge spend itself on the first
+    // confirmation.
+    if (who.stamp !== (await this.accountStamp(user))) return undefined
+    return { orgId: who.orgId, userId: who.userId }
+  }
+
+  /**
+   * What an enrolment challenge is bound to: the password and the confirmed
+   * factors, as one digest. The digest is of the stored scrypt record, salt
+   * and all, so it says nothing to whoever reads it out of the token.
+   */
+  private async accountStamp(user: UserRow, client?: PoolClient): Promise<string> {
+    const factors = (await this.deps.secondFactors?.confirmedIds(user.org_id, user.id, client)) ?? []
+    return digest(JSON.stringify([user.password_hash, [...factors].sort()]))
   }
 
   /**
@@ -622,21 +667,22 @@ export class Login {
       this.deps.pool,
       orgId,
       async (client) => {
-        await client.query(
-          'UPDATE users SET password_hash = $3 WHERE org_id = $1 AND id = $2',
-          [orgId, userId, hash],
+        // Conditional on the hash that was verified above. A reset that landed
+        // during the scrypt wins: overwriting it would hand a fresh session to
+        // whoever held the password it was meant to replace.
+        const { rowCount } = await client.query(
+          'UPDATE users SET password_hash = $3 WHERE org_id = $1 AND id = $2 AND password_hash = $4',
+          [orgId, userId, hash, row.password_hash],
         )
+        if (rowCount !== 1) return undefined
+        await spendResetTokens(client, orgId, userId)
         // Every one, and before the new pair is inserted so the pair this
         // returns is not revoked by the statement that ends the old sessions.
-        await client.query(
-          `UPDATE refresh_tokens SET revoked_at = now()
-            WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
-          [orgId, userId],
-        )
+        await endAccessOnPasswordChange(client, orgId, userId, { type: 'user', id: userId })
         // A new family. Carrying the old one would put the session that
         // replaces every other one in the same chain as the tokens just
         // revoked.
-        return this.issue(row, undefined, 'password-change', client)
+        return this.issue({ ...row, password_hash: hash }, undefined, 'password-change', client)
       },
       this.scope,
     )
@@ -645,6 +691,7 @@ export class Login {
     // outcome is carried out rather than flattened: a person who has just
     // proved their current password and is being told to enrol needs the
     // challenge, not a failure with no next step.
+    if (tokens === undefined) return 'wrong-password'
     if (tokens.kind !== 'tokens') return tokens
     return { kind: 'changed', tokens: tokens.tokens, email: row.email }
   }
@@ -697,22 +744,19 @@ export class Login {
     // installation the open core is, and has to stay silent about how many
     // organizations exist when it is not.
     //
-    // Bounded at MAX_UNSCOPED_ORG_SCAN: an email the caller chooses to match
-    // no account never produces a second match, so stopping early for *that*
-    // case is the one thing the "two is already ambiguous" rule below cannot
-    // do — it only stops once it has found something to be ambiguous about.
-    // One unauthenticated request otherwise opens one scoped transaction per
-    // organization, so its cost would grow with how many tenants exist
-    // rather than staying bounded.
+    // Bounded at MAX_UNSCOPED_ORG_SCAN: one unauthenticated request otherwise
+    // opens one scoped transaction per organization, so its cost would grow
+    // with how many tenants exist rather than staying bounded.
     const orgIds = await this.allOrgIds()
     const found: UserRow[] = []
     for (const orgId of orgIds.slice(0, MAX_UNSCOPED_ORG_SCAN)) {
       const row = await this.userIn(orgId, email)
       if (row !== undefined) found.push(row)
-      // Two is already ambiguous; there is nothing to learn from a third.
-      if (found.length > 1) return undefined
     }
-    return found[0]
+    // Decided after the scan rather than on the second match: stopping there
+    // would make the time taken say that the address is in several
+    // organizations.
+    return found.length === 1 ? found[0] : undefined
   }
 
   private async orgIdForSlug(slug: string): Promise<string | undefined> {
@@ -821,6 +865,18 @@ export class Login {
       async (client): Promise<SessionOutcome | 'lost' | 'gone'> => {
         await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [row.family_id])
 
+        // The person's row, held until the successor is committed. Everything
+        // that ends their sessions writes this row first — a password change,
+        // a reset, a recovery, a disable — so it waits here, and its revocation
+        // then sees the token inserted below. Without the lock, a rotation in
+        // flight handed out a session that outlived the change meant to end it.
+        const { rows } = await client.query<UserRow>(
+          `SELECT id, org_id, role, password_hash, disabled_at, shared
+             FROM users WHERE id = $1 AND org_id = $2
+              FOR SHARE`,
+          [row.user_id, row.org_id],
+        )
+
         const claimed = await client.query<{ id: string }>(
           `UPDATE refresh_tokens SET used_at = now()
             WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL
@@ -829,11 +885,6 @@ export class Login {
         )
         if (claimed.rows[0] === undefined) return 'lost'
 
-        const { rows } = await client.query<UserRow>(
-          `SELECT id, org_id, role, password_hash, disabled_at, shared
-             FROM users WHERE id = $1 AND org_id = $2`,
-          [row.user_id, row.org_id],
-        )
         const user = rows[0]
         if (user === undefined || user.disabled_at !== null) return 'gone'
 
@@ -966,7 +1017,7 @@ export class Login {
       if (refusal.kind === 'refuse') return { kind: 'refused', reason: refusal.reason }
       return {
         kind: 'enrol-second-factor',
-        challenge: await this.challenge(user, 'enrol', ENROL_SECONDS),
+        challenge: await this.challenge(user, 'enrol', ENROL_SECONDS, await this.accountStamp(user, client)),
         expiresIn: ENROL_SECONDS,
         reason: refusal.reason,
       }

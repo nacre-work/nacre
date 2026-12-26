@@ -229,7 +229,7 @@ export function openTotpSecret(sealed: string, key: Buffer): string {
   if (version !== SEALED || nonce === undefined || body === undefined || tag === undefined) {
     throw new Error('not a sealed TOTP secret')
   }
-  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(nonce, 'base64url'))
+  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(nonce, 'base64url'), { authTagLength: 16 })
   decipher.setAuthTag(Buffer.from(tag, 'base64url'))
   return Buffer.concat([decipher.update(Buffer.from(body, 'base64url')), decipher.final()]).toString('utf8')
 }

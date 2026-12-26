@@ -20,8 +20,8 @@
  * has one bounded reader for it, so the bytes go to `update_skill` as base64 —
  * through the host, never through the model.
  */
-import { renderMarkdown, splitFrontmatter } from '../../admin/src/markdown.js'
-import { carriesScripts, fileTree, folderFiles, orderPaths, type TreeNode } from '../../admin/src/skillfiles.js'
+import { renderedParts, renderMarkdown } from '../../admin/src/markdown.js'
+import { carriesScripts, fileTree, folderFiles, orderPaths, revealHidden, type TreeNode, zipPaths } from '../../admin/src/skillfiles.js'
 
 import { call, clear, connect, el, fileControl, mount, status } from './shared.js'
 
@@ -251,11 +251,13 @@ async function main(): Promise<void> {
         seg.append(b)
       }
       bar.append(el('code', {}, current), ...(markdown ? [seg] : []))
-      body.append(
-        markdown && mode === 'rendered'
-          ? renderMarkdown(splitFrontmatter(text).body, { files: paths, open: (path) => void open(path) })
-          : el('pre', { class: 'source' }, text),
-      )
+      if (markdown && mode === 'rendered') {
+        const parts = renderedParts(current, text)
+        if (parts.front !== undefined) body.append(el('pre', { class: 'source' }, parts.front))
+        body.append(renderMarkdown(parts.body, { files: paths, open: (path) => void open(path) }))
+      } else {
+        body.append(el('pre', { class: 'source' }, text))
+      }
     }
     draw()
 
@@ -330,8 +332,15 @@ async function main(): Promise<void> {
         const bytes = new Uint8Array(await file.arrayBuffer())
         let binary = ''
         for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+        const names = orderPaths(zipPaths(bytes) ?? [])
         offer(
-          el('p', { class: 'lede' }, `${file.name} — read by the server, which refuses anything that is not a skill and says why.`),
+          el(
+            'div',
+            {},
+            el('p', { class: 'lede' }, `${file.name} — read by the server, which refuses anything that is not a skill and says why.`),
+            el('ul', { class: 'plain' }, ...names.map((n) => el('li', {}, el('code', {}, revealHidden(n))))),
+            ...(carriesScripts(names) ? [el('p', { class: 'note' }, 'This version carries scripts.')] : []),
+          ),
           { zip_base64: btoa(binary) },
         )
       })()

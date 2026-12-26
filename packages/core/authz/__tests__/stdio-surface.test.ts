@@ -299,4 +299,27 @@ describe('baseline · the MCP local transport', () => {
       expect(() => JSON.parse(line) as unknown, `not a frame: ${line}`).not.toThrow()
     }
   })
+
+  it('a key revoked while the connection is open stops working in it', async () => {
+    let live = true
+    const agent: AuthContext = { orgId: ORG, principal: { type: 'service_account', id: 'a' }, role: 'member' }
+    const base = ports()
+    await serveStdio({
+      verify: { ...verify, serviceKeys: { resolve: async () => (live ? agent : undefined) } },
+      serviceKey: 'nacre_sk_test',
+      input: Readable.from(
+        [1, 2].map(
+          (id) => `${modern('tools/call', { name: 'search', arguments: { query: 'q' } }).replace('"id":1', `"id":${String(id)}`)}\n`,
+        ),
+      ),
+      layers: base.layers,
+      tools: {
+        call: async (...args: Parameters<typeof base.tools.call>) => {
+          live = false
+          return base.tools.call(...args)
+        },
+      },
+    })
+    expect(calls).toHaveLength(1)
+  })
 })

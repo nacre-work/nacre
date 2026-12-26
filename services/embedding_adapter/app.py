@@ -56,6 +56,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,6 +70,13 @@ UPSTREAM_TIMEOUT_SECONDS = 90
 # What a caller may ask for at once. Not a vendor limit — those are handled by
 # splitting below — but a bound on how much text one request can carry.
 MAX_INPUTS = 2048
+
+# What one request may hold and for how long. The item bounds apply only after
+# the whole body is parsed, so these are what bound the read: far above any
+# batch the product sends (hundreds of chunks of a few kilobytes), and a
+# minute for it to arrive.
+MAX_BODY_BYTES = 16 * 1024 * 1024
+REQUEST_TIMEOUT_SECONDS = 60
 
 
 class ConfigError(Exception):
@@ -837,6 +845,7 @@ def embed(routes: dict[str, dict], model: str, texts: list[str]) -> list[list[fl
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = REQUEST_TIMEOUT_SECONDS
     routes: dict[str, dict] = {}
     reranker: dict | None = None
 
@@ -873,9 +882,29 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self) -> dict | None:
         """The request body, or None having already refused."""
-        length = int(self.headers.get("content-length") or 0)
+        declared = (self.headers.get("content-length") or "0").strip()
+        # Digits and nothing else: `-1` reads until the caller closes.
+        if not (declared.isascii() and declared.isdigit()):
+            self.close_connection = True
+            self._refuse(400, "content-length must be a number of bytes")
+            return None
+        length = int(declared)
+        if length > MAX_BODY_BYTES:
+            self.close_connection = True
+            self._refuse(413, f"the body is {length} bytes; the limit is {MAX_BODY_BYTES}")
+            return None
+
+        deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
+        chunks: list[bytes] = []
+        while length > 0:
+            chunk = self.rfile.read1(min(64 * 1024, length)) if time.monotonic() < deadline else b""
+            if not chunk:
+                break
+            chunks.append(chunk)
+            length -= len(chunk)
+
         try:
-            body = json.loads(self.rfile.read(length) or b"{}")
+            body = json.loads(b"".join(chunks) or b"{}")
         except json.JSONDecodeError:
             self._refuse(400, "body is not JSON")
             return None

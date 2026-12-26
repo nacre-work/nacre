@@ -59,6 +59,10 @@ jobs:
   # only starts when there is something to publish.
   decide:
     name: decide
+    # A dispatch can name any ref. Everything below waits on this job, so a
+    # branch publishes nothing. This line is in the file a branch can edit; what
+    # holds against that is the `release` environment on the two publishing jobs.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.plan.outputs.version }}
@@ -70,8 +74,8 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       images: ${{ steps.plan.outputs.images }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
       - id: plan
         run: node scripts/release-plan.mjs
@@ -79,6 +83,9 @@ jobs:
   npm:
     name: publish ${{ needs.decide.outputs.version }}
     needs: decide
+    # Restricted to `main` in the repository's settings, and named by each npm
+    # trusted publisher. See docs/releasing.md.
+    environment: release
     if: needs.decide.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -126,7 +133,7 @@ jobs:
       NACRE_TEST_S3_ACCESS_KEY: minioadmin
       NACRE_TEST_S3_SECRET_KEY: minioadmin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # A real object store, for the reason `ci.yml` states at length: `s3.ts`
       # says every property in it is verified against a real MinIO, and until
@@ -147,7 +154,7 @@ jobs:
           docker exec minio mc mb --ignore-existing live/nacre-live
       # The version comes from packageManager in package.json — passing it here
       # as well makes pnpm/action-setup refuse to run.
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       # No registry-url on purpose. It makes setup-node write an .npmrc holding
       # `_authToken=${NODE_AUTH_TOKEN}` and then set NODE_AUTH_TOKEN to its own
       # placeholder, XXXXX-XXXXX-XXXXX-XXXXX, when no token is passed. A
@@ -156,7 +163,7 @@ jobs:
       # scoped package as a missing one, the rejection arrives as
       # `404 Not Found - PUT .../@nacre.work%2fcore`. Publishing here is by OIDC
       # and there is no token, so there should be nothing that looks like one.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
@@ -191,6 +198,10 @@ jobs:
       - run: pnpm lint:trailing-strip
       - run: pnpm lint:tenant-scope
       - run: pnpm lint:embed-egress
+      - run: pnpm lint:bounded-response
+      - run: pnpm lint:audit-bounds
+      - run: pnpm lint:id-case
+      - run: pnpm lint:reset-tokens
       - run: pnpm lint:password
       - run: pnpm lint:me-credentials
       - run: pnpm lint:collection-config
@@ -364,7 +375,7 @@ jobs:
     permissions:
       contents: write # the tag and the release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # After the publish, never before. Both are idempotent so a re-run over a
       # release that half succeeded finishes it rather than failing on what is
       # already there.
@@ -431,7 +442,7 @@ jobs:
       # The packaged name is checked rather than assumed, because `helm package`
       # names the file after `Chart.yaml`, not after this workflow's idea of the
       # version. `--clobber` keeps a re-run over a finished release a no-op.
-      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         if: ${{ inputs.dry_run != true }}
       - name: the Helm chart, attached to the release
         if: ${{ inputs.dry_run != true }}
@@ -470,6 +481,7 @@ jobs:
   containers:
     name: containers ${{ needs.decide.outputs.version }}
     needs: [decide, npm]
+    environment: release
     # Asked of ghcr rather than inherited from the npm answer, on the same
     # argument as the tag job above: these are what `appVersion` names, and a
     # version that reached the registry with no image behind it is a
@@ -480,14 +492,14 @@ jobs:
       contents: read
       packages: write # push to ghcr.io
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # binfmt, so the arm64 half of each manifest can run whatever its
       # Dockerfile still executes on the target platform — `adduser` in the node
       # image's runtime stage, `pip install` in the parser's. The node image's
       # expensive work is pinned to $BUILDPLATFORM and never touches this.
-      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -498,7 +510,7 @@ jobs:
       # somebody who has not read a document looks first. `DOCKER_USER` and
       # `DOCKER_PAT` are organization secrets; a missing one fails this step by
       # name rather than quietly publishing to one registry of two.
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: docker.io
           username: ${{ secrets.DOCKER_USER }}
@@ -512,7 +524,7 @@ jobs:
         run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: nacre (api, mcp, worker — one image, three entry points)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
@@ -555,7 +567,7 @@ jobs:
       # a browser to a screen in this bundle, so a deployment with no bundle has
       # a flow that ends in a redirect to nothing.
       - name: nacre-web (the admin UI, served by nginx)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
@@ -569,7 +581,7 @@ jobs:
             docker.io/nacrecontextlayer/nacre-web:latest
 
       - name: nacre-parser (the Python sidecar)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile.parser
@@ -587,7 +599,7 @@ jobs:
       # deployment shape can have. `lint:images` is what makes a new Dockerfile
       # that nobody publishes a failure rather than a discovery.
       - name: nacre-embedding-adapter (hosted embeddings)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile.embedding-adapter

@@ -130,6 +130,29 @@ export interface SecondFactorDeps {
   readonly now?: () => Date
 }
 
+/** How many unconfirmed factors, or outstanding challenges, one person holds at once. */
+const MAX_PENDING = 5
+
+/**
+ * A factor just became confirmed, so every enrolment begun before it ends.
+ *
+ * Adding a factor to an account that has one takes a current proof, and the
+ * proof is asked where an enrolment *begins*. One begun while the account had
+ * no factor was never asked for one, and left pending it could be finished
+ * afterwards by whoever began it.
+ */
+async function discardPending(client: PoolClient, orgId: string, userId: string): Promise<void> {
+  await client.query(
+    'DELETE FROM user_second_factors WHERE org_id = $1 AND user_id = $2 AND confirmed_at IS NULL',
+    [orgId, userId],
+  )
+  await client.query(
+    `UPDATE webauthn_challenges SET used_at = now()
+      WHERE org_id = $1 AND user_id = $2 AND purpose = 'register' AND used_at IS NULL`,
+    [orgId, userId],
+  )
+}
+
 /** How long a ceremony has to finish. Long enough to find a key in a drawer. */
 const CHALLENGE_TTL_SECONDS = 300
 
@@ -240,6 +263,19 @@ export class SecondFactors {
     )
   }
 
+  /** The confirmed factors by id. `on` for the reason `required` takes it. */
+  async confirmedIds(orgId: string, userId: string, on?: PoolClient): Promise<readonly string[]> {
+    const ids = async (client: PoolClient): Promise<readonly string[]> => {
+      const { rows } = await client.query<{ id: string }>(
+        `SELECT id FROM user_second_factors
+          WHERE org_id = $1 AND user_id = $2 AND confirmed_at IS NOT NULL`,
+        [orgId, userId],
+      )
+      return rows.map((r) => r.id)
+    }
+    return on === undefined ? withOrg(this.deps.pool, orgId, ids, this.scope) : ids(on)
+  }
+
   /**
    * Start enrolling one. The secret is stored sealed and unconfirmed.
    *
@@ -269,10 +305,17 @@ export class SecondFactors {
         const account = people[0]?.email
         if (account === undefined) return undefined
 
+        // The same label replaces itself; anything abandoned for a day goes,
+        // and no more than a handful are ever pending at once.
         await client.query(
           `DELETE FROM user_second_factors
-            WHERE org_id = $1 AND user_id = $2 AND label = $3 AND confirmed_at IS NULL`,
-          [orgId, userId, label],
+            WHERE org_id = $1 AND user_id = $2 AND confirmed_at IS NULL
+              AND (label = $3
+                   OR created_at < now() - interval '1 day'
+                   OR id NOT IN (SELECT id FROM user_second_factors
+                                  WHERE org_id = $1 AND user_id = $2 AND confirmed_at IS NULL
+                                  ORDER BY created_at DESC LIMIT $4))`,
+          [orgId, userId, label, MAX_PENDING - 1],
         )
         const { rows } = await client.query<{ id: string }>(
           `INSERT INTO user_second_factors (org_id, user_id, kind, secret, label)
@@ -339,6 +382,7 @@ export class SecondFactors {
             WHERE id = $1`,
           [row.id, String(verified.step)],
         )
+        await discardPending(client, orgId, userId)
 
         const { rows: existing } = await client.query<{ count: string }>(
           `SELECT count(*)::text AS count FROM user_recovery_codes
@@ -538,6 +582,17 @@ export class SecondFactors {
       this.deps.pool,
       orgId,
       async (client) => {
+        // Nothing else removes these, so this does: what is spent or expired,
+        // and all but the newest few of what is outstanding.
+        await client.query(
+          `DELETE FROM webauthn_challenges
+            WHERE org_id = $1 AND user_id = $2
+              AND (used_at IS NOT NULL OR expires_at <= now()
+                   OR id NOT IN (SELECT id FROM webauthn_challenges
+                                  WHERE org_id = $1 AND user_id = $2 AND used_at IS NULL AND expires_at > now()
+                                  ORDER BY created_at DESC LIMIT $3))`,
+          [orgId, userId, MAX_PENDING - 1],
+        )
         await client.query(
           `INSERT INTO webauthn_challenges (org_id, user_id, purpose, challenge, expires_at)
            VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5::int))`,
@@ -691,6 +746,7 @@ export class SecondFactors {
             registered.signCount,
           ],
         )
+        await discardPending(client, orgId, userId)
 
         const { rows: existing } = await client.query<{ count: string }>(
           `SELECT count(*)::text AS count FROM user_recovery_codes

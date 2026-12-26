@@ -286,6 +286,93 @@ matching covers the whole corpus rather than the recent end of it.
 Each section says what the version asked of an operator. A release that asked
 nothing says so.
 
+### 0.41.8 — a security release; read this before upgrading
+
+Fixes to authentication and sessions. No migration.
+
+**Compose.** The API's own port (8080) is published on `127.0.0.1` only, and the
+API trusts one proxy, so sign-in limits count real clients behind the `web`
+front door instead of everybody as one. Three things to check:
+
+- A `.env` copied from an earlier `.env.example` carries `NACRE_TRUST_PROXY=0`,
+  which still wins. Remove the line.
+- Something on another host calling port 8080 should call the `web` port
+  (8082), which serves the same API. To keep 8080 published set
+  `NACRE_API_BIND=0.0.0.0` and `NACRE_TRUST_PROXY=0`.
+- With a TLS proxy in front of `web`, set `NACRE_TRUST_PROXY=2`. An
+  `NACRE_API_HOST_PORT` that included an address belongs in `NACRE_API_BIND`.
+
+**Helm.** `limits.trustProxy` now defaults to what the chart renders — one for
+`web`, one for the ingress. Set it if a load balancer appends to
+`X-Forwarded-For` in front of the ingress. `--reuse-values` carries the old `0`
+forward; set `limits.trustProxy=null`.
+
+**What behaves differently.**
+
+- A disabled or demoted account loses its authority on its next request, not
+  when its access token expires. A console or script holding a disabled user's
+  token gets `401`.
+- Changing, resetting or recovering a password disconnects the applications
+  connected to act as that person. They are approved again through the consent
+  screen. Disabling an account ends its sessions for good.
+- Adding a second factor to an account that has one takes a code or a key from
+  it. A client calling `POST /v1/me/second-factor` or `.../webauthn` for a
+  second factor sends `code` or `assertion`.
+- Service account keys of a deleted organization are refused.
+- `init` run against an existing organization refuses an address that is not
+  already one of its administrators, and sets no password where the
+  organization has other people in it.
+- `/metrics` answers on exactly that path, and the front door refuses a path
+  starting `//` or containing an encoded slash.
+
+Fixes from a security audit. No migration. In the order they can bite:
+
+- **Mail over `smtp://` now requires STARTTLS** unless the relay is on this
+  host. For a plaintext relay on a private network add `?requireTLS=false` to
+  `NACRE_SMTP_URL`.
+- **`rediss://` is now really TLS**, with the certificate verified; it used to
+  be spoken in plaintext. A private CA goes in `NODE_EXTRA_CA_CERTS`. A
+  `NACRE_REDIS_URL` that is not `redis://` or `rediss://` — `localhost:6379`
+  included — is refused at start-up.
+- **The parser bounds memory and time.** An extraction may use
+  `NACRE_PARSER_EXTRACT_MEMORY_MB` (1024 in Compose, 384 in the chart); raise
+  it, and the container's limit, if large documents start to fail. A URL that
+  could not be fetched is refused in one wording whatever went wrong, and
+  `168.63.129.16` is never fetched from.
+- **The chart**: with `web.enabled: false` the Ingress routes only `/v1`,
+  `/.well-known` and `/oauth` to the API. An enabled embedding adapter gets a
+  NetworkPolicy admitting only this installation's pods; set
+  `embeddingAdapter.restrictIngress: false` if something else calls it.
+- **The embedding adapter refuses a body over 16 MiB** or one that does not
+  arrive within a minute.
+- **The `nacre` command** no longer sends a stored sign-in to a different
+  `NACRE_API_URL`. Run `nacre login` against it, or set `NACRE_TOKEN`.
+- **A service account name or an address with control characters is refused.**
+  A notification reaches at most fifty addresses.
+
+**New limits on what a request may carry.**
+
+No migration and no new variable. Pull the images. What a client can now see:
+
+- A document `title` and `external_id` are at most 2048 characters and hold no
+  NUL, a search query is at most 8192 characters, and a document's `metadata` is
+  at most 8 KiB. MCP `ingest_document` is held to the same size limit as REST.
+- A request path that begins with `//` is refused.
+- `POST /v1/me/password` counts against the sign-in limit and can answer `429`.
+- A connected application can no longer reset the password of its own person.
+- A password change, an administrator's reset and disabling an account now end
+  any reset link already sent.
+- A layer's recall check shows `scores` and `unresolved` only to somebody who
+  administers the layer.
+- Deleting a group or removing a member says which denies that lifts.
+- MCP no longer accepts `subscriptions/listen`; nothing here ever sent a
+  notification.
+- A model server's reply is read up to a byte limit, and an embedding provider
+  whose name does not resolve within five seconds is refused.
+- Text for a notification may not contain `host.tld:port`, or a dotted name
+  followed by a path, query or fragment.
+- A skill may not hold two paths that differ only in case.
+
 ### 0.41.7 — asks nothing of an operator
 
 The dependency floor is five days now rather than two weeks, and this is what

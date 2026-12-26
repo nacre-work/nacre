@@ -1,4 +1,4 @@
-import { trimTrailing } from '@nacre.work/sdk'
+import { NacreError, trimTrailing } from '@nacre.work/sdk'
 
 import {
   client,
@@ -547,20 +547,58 @@ function signInView(): void {
         else start()
       }
 
+      /*
+       * An account that already has a factor proves it before adding another.
+       * This screen only learns that from the server's refusal — a policy that
+       * wants a different kind than the one held — so the field appears then.
+       */
+      const current = h('input', {
+        class: 'input',
+        autocomplete: 'one-time-code',
+        placeholder: '000000',
+        'aria-label': 'Current code',
+      }) as HTMLInputElement
+      const currentBox = h('div', {})
+      let asked = false
+      // A code only: the enrolment challenge cannot ask for an assertion, since
+      // that would list the account's keys, and every account with a factor
+      // has recovery codes.
+      const proof = (): string | undefined => {
+        const typed = current.value.trim()
+        return asked && typed !== '' ? typed : undefined
+      }
+      /** True where the refusal was "prove what you have" and the field is now up. */
+      const askForProof = (error: unknown): boolean => {
+        if (asked || !(error instanceof NacreError) || error.status !== 400) return false
+        asked = true
+        currentBox.append(
+          h('label', { class: 'field' }, h('span', {}, 'Current code'), current),
+          h('p', { class: 'hint' },
+            'This account already has a second factor. Type a code from your authenticator, or a ' +
+            'recovery code, then choose again.'),
+        )
+        say('')
+        return true
+      }
+
       const withKey = async (): Promise<void> => {
         say('Waiting for the authenticator…')
         try {
-          const made = await webauthn.create(await api.secondFactor.beginWebAuthn())
+          const made = await webauthn.create(await api.secondFactor.beginWebAuthn(proof()))
           finish(await api.secondFactor.finishWebAuthn({ ...made, label: 'Security key' }))
         } catch (error) {
-          say(webauthn.describe(error), true)
+          if (!askForProof(error)) say(webauthn.describe(error), true)
         }
       }
 
       const withCode = async (): Promise<void> => {
         say('Setting up…')
         try {
-          const begun = await api.secondFactor.begin({ label: 'Authenticator' })
+          const held = proof()
+          const begun = await api.secondFactor.begin({
+            label: 'Authenticator',
+            ...(held === undefined ? {} : { proof: held }),
+          })
           const code = h('input', {
             class: 'input',
             inputmode: 'numeric',
@@ -592,7 +630,7 @@ function signInView(): void {
           )
           code.focus()
         } catch (error) {
-          say(explain(error), true)
+          if (!askForProof(error)) say(explain(error), true)
         }
       }
 
@@ -606,6 +644,7 @@ function signInView(): void {
           h('p', { class: 'hint' },
             'Your password was correct. This organization requires a second factor, and this ' +
             'is the only thing you can do until you have one.'),
+          currentBox,
           message,
           ...(offersKey
             ? [h('button', {

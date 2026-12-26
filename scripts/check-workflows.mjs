@@ -502,4 +502,31 @@ if (pinned === 0) {
   console.log(`${String(pinned)} third-party action reference(s), each pinned to a commit; every workflow declares its permissions`)
 }
 
+// ─── Publishing is tied to an environment ──────────────────────────────────
+//
+// A job that can push an artifact names an environment, which is where the
+// repository restricts the branch it may run from; and the release starts on
+// main only. Without the first, a dispatch from any branch publishes.
+let publishing = 0
+for (const file of files) {
+  for (const job of jobsOf(readFileSync(join(DIR, file), 'utf8'))) {
+    if (!/^\s+(?:id-token|packages): write\b/m.test(job.text)) continue
+    publishing += 1
+    if (!/^ {4}environment:/m.test(job.text)) {
+      console.error(
+        `::error file=${DIR}/${file}::the job \`${job.name}\` may publish and names no environment.`,
+      )
+      failed = true
+    }
+  }
+}
+if (publishing === 0) {
+  console.error('::error::no job with a publishing permission was found; this rule has nothing to hold, which is not a pass.')
+  failed = true
+}
+if (!/^ {2}decide:\n(?: {4}.*\n| *#.*\n)*? {4}if: github\.ref == 'refs\/heads\/main'$/m.test(readFileSync(join(DIR, RELEASE), 'utf8'))) {
+  console.error(`::error file=${DIR}/${RELEASE}::the \`decide\` job is not limited to main.`)
+  failed = true
+}
+
 process.exit(failed ? 1 : 0)

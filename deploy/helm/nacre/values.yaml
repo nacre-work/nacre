@@ -115,6 +115,11 @@ parser:
   # operator's own for the internal source — `networkPolicy.extraEgress`
   # deliberately does not reach the parser.
   allowPrivateUrls: false
+  # The memory one binary extraction may take, in MiB, in a child process of the
+  # parser. Below the container limit on purpose: past it that one document is
+  # refused, where the container limit would take every parse in flight with it.
+  # Raise the two together.
+  extractMemoryMb: 384
   image:
     repository: ghcr.io/nacre-work/nacre-parser
     tag: ""
@@ -162,6 +167,11 @@ embeddingAdapter:
   # chart refuses to render for the same reason it refuses a missing signing
   # key: a `helm install` error names the value, a CrashLoopBackOff does not.
   routes: ""
+
+  # Admit only this release's api, mcp and worker to the adapter, whatever
+  # `networkPolicy.enabled` says: it holds vendor keys and checks no caller.
+  # Set false if something else in the cluster is meant to call it.
+  restrictIngress: true
 
   # Per vendor: whatever it needs to be addressed, and a reference to the
   # credential. Only the vendors a route actually names are configured on the
@@ -500,9 +510,12 @@ limits:
   # document. Unapproved registrations are swept by the worker after a week.
   clientRegistrationPerHour: 100
   maxDocumentBytes: 52428800
-  # Proxies in front of this process. 0 ignores X-Forwarded-For entirely, which
-  # is right behind a load balancer that sets it and wrong behind two.
-  trustProxy: 0
+  # Proxies in front of the API, which is how a client's address is found for
+  # the sign-in and registration limits. Left null, the chart counts what it
+  # renders: one for `web`, one for the ingress. Set it where there is more in
+  # front — a load balancer that appends to X-Forwarded-For before the ingress —
+  # or where the ingress does not append to it (0 ignores the header).
+  trustProxy: null
 
 metrics:
   # A bearer token on /metrics. Empty leaves it open, which is right when the

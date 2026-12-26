@@ -364,11 +364,29 @@ export interface MailConfig {
 export const consoleUrl = (base: string, hash: string): string =>
   `${trimTrailing(base, '/')}/${hash.startsWith('#') ? hash : `#${hash}`}`
 
+/**
+ * What the transport is built from.
+ *
+ * `smtp://` upgrades with STARTTLS only where the server offers it, so anybody
+ * on the path can strip the offer and read the relay's password and every
+ * recovery link. The upgrade is therefore required, and a relay that cannot do
+ * it is said so in the URL: `?requireTLS=false` (or nodemailer's own
+ * `?ignoreTLS=true`). A relay on loopback has no path to read and is left alone.
+ * Parameters in the URL take precedence over what is set here.
+ */
+export function transportOptions(url: string): { url: string; requireTLS?: boolean } {
+  const parsed = new URL(url)
+  const host = parsed.hostname.toLowerCase()
+  const loopback = host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host)
+  if (parsed.protocol !== 'smtp:' || loopback || parsed.searchParams.has('ignoreTLS')) return { url }
+  return { url, requireTLS: true }
+}
+
 class SmtpMailer implements Mailer {
   private readonly transport: Transporter
 
   constructor(private readonly config: MailConfig) {
-    this.transport = createTransport(config.url)
+    this.transport = createTransport(transportOptions(config.url))
   }
 
   async send(message: Message): Promise<void> {

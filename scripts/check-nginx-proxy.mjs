@@ -49,6 +49,18 @@ if (!/map\s+\$http_x_forwarded_proto\s+\$nacre_forwarded_proto\s*\{/.test(code))
 }
 
 /**
+ * The path nginx matches is not the path it forwards: slashes are merged and
+ * `%2F` decoded for the first and not the second, so `//v1/metrics` reaches the
+ * API under `location /v1/` and is read there as `/metrics`.
+ */
+if (!code.includes('if ($request_uri ~* "^(//|[^?]*%2f)")')) {
+  note(
+    'docker/nginx.conf.template does not refuse a request path starting `//` or carrying `%2F`, ' +
+      'so the upstream can be handed a path other than the one the location matched.',
+  )
+}
+
+/**
  * Each `location … { … }` block, by name.
  *
  * Brace counting rather than a regular expression, because a location body is

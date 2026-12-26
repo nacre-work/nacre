@@ -50,7 +50,7 @@ const EXEMPT = [
     // The whole quoted statement, so a clause added to it breaks the match
     // rather than being carried by it. An exemption should be re-argued when
     // the thing it exempts changes, and this is what forces that.
-    match: /'UPDATE users SET password_hash = \$1 WHERE id = \$2'/,
+    match: /'UPDATE users SET password_hash = \$1 WHERE id = \$2 AND password_hash = \$3'/,
     why:
       'the scrypt-parameter rehash of the account that has just proved it knows the password. ' +
       'The principal is acting on its own row inside `whileAuthenticating`, with no caller and ' +
@@ -62,7 +62,7 @@ const EXEMPT = [
     // The whole quoted statement, for the reason above. It is deliberately not
     // spelled the same as the rehash a few lines up: two writes matching one
     // exemption is a write nobody argued for, and this check refuses that.
-    match: /'UPDATE users SET password_hash = \$3 WHERE org_id = \$1 AND id = \$2'/,
+    match: /'UPDATE users SET password_hash = \$3 WHERE org_id = \$1 AND id = \$2 AND password_hash = \$4'/,
     why:
       'a person changing their own password, having just produced the current one. The row is the ' +
       "caller's own — `userId` comes from the verified token's subject and never from the request " +

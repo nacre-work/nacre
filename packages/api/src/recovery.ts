@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto'
 
 import { hashPassword, type Mailer, withOrg } from '@nacre.work/core'
+import { endAccessOnPasswordChange } from './sessions.js'
 import type { Pool } from 'pg'
 
 import { MAX_UNSCOPED_ORG_SCAN } from './login.js'
 import { passwordChangedMessage, passwordResetMessage } from './messages.js'
+import { spendResetTokens } from './reset-tokens.js'
 
 /**
  * Recovering a password, by email, without a `psql` session.
@@ -107,11 +109,12 @@ export class PasswordRecovery {
         // Any older link this person holds stops working. Two live links is two
         // things to steal for one account, and somebody asking again is
         // somebody who does not have the first.
-        await client.query(
-          `UPDATE password_reset_tokens SET used_at = now()
-            WHERE org_id = $1 AND user_id = $2 AND used_at IS NULL`,
-          [found.orgId, found.userId],
-        )
+        // Deleted rather than marked spent, which refuses the same and leaves
+        // nothing behind: nothing else removes these rows.
+        await client.query('DELETE FROM password_reset_tokens WHERE org_id = $1 AND user_id = $2', [
+          found.orgId,
+          found.userId,
+        ])
         await client.query(
           `INSERT INTO password_reset_tokens (org_id, user_id, token_hash, expires_at)
            VALUES ($1, $2, $3, $4)`,
@@ -196,15 +199,12 @@ export class PasswordRecovery {
         if (person === undefined || person.disabled_at !== null || person.shared) return undefined
 
         await client.query('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, hash])
+        await spendResetTokens(client, orgId, userId)
 
-        // Every other session ends. A reset is what somebody does when they
-        // think their password is known, and leaving the refresh tokens alive
-        // would leave whoever knows it signed in.
-        await client.query(
-          `UPDATE refresh_tokens SET revoked_at = now()
-            WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
-          [orgId, userId],
-        )
+        // Every other session ends, and every application acting as this
+        // person is disconnected. A reset is what somebody does when they think
+        // their password is known.
+        await endAccessOnPasswordChange(client, orgId, userId, { type: 'user', id: userId })
         return person.email
       },
       this.scope,

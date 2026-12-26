@@ -1,3 +1,5 @@
+import { createHash, createSign, generateKeyPairSync } from 'node:crypto'
+
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -186,6 +188,30 @@ describe.each(['es256', 'rs256'] as Name[])('%s, from a real authenticator', (na
     expect(() => assert({ signature: bad })).toThrow(/does not verify/u)
   })
 
+  it('refuses a counter that fell to zero after counting', () => {
+    // Signed here rather than captured: the case needs a valid signature over
+    // a counter of zero, and the virtual authenticator always counts.
+    const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    const clientDataJSON = un64(f.assertion.clientDataJSON)
+    const authenticatorData = Buffer.concat([
+      createHash('sha256').update(RP_ID).digest(),
+      Buffer.from([0x01, 0, 0, 0, 0]),
+    ])
+    const signature = createSign('sha256')
+      .update(Buffer.concat([authenticatorData, createHash('sha256').update(clientDataJSON).digest()]))
+      .sign(pair.privateKey)
+    const zeroed = {
+      authenticatorData,
+      signature,
+      publicKey: { alg: -7, jwk: pair.publicKey.export({ format: 'jwk' }) },
+    }
+    // A platform authenticator that never counts is allowed...
+    expect(assert({ ...zeroed, storedSignCount: 0 }).signCount).toBe(0)
+    // ...and a zero after a count has been seen is backwards: accepting it
+    // would reset the baseline for whoever cloned the key.
+    expect(() => assert({ ...zeroed, storedSignCount: 99 })).toThrow(/cloned/u)
+  })
+
   it('refuses a counter that went backwards', () => {
     // What a cloned authenticator looks like: a signature that verifies and a
     // counter behind the one already seen.
@@ -193,8 +219,8 @@ describe.each(['es256', 'rs256'] as Name[])('%s, from a real authenticator', (na
     const counter = new DataView(data.buffer, data.byteOffset + 33, 4).getUint32(0)
     if (counter === 0) {
       // A platform authenticator that never counts is allowed, and this fixture
-      // is one — so the case asserts *that* rather than being skipped silently.
-      expect(assert({ storedSignCount: 99 }).signCount).toBe(0)
+      // is one — so long as nothing was ever counted.
+      expect(assert({ storedSignCount: 0 }).signCount).toBe(0)
       return
     }
     expect(() => assert({ storedSignCount: counter })).toThrow(/cloned/u)

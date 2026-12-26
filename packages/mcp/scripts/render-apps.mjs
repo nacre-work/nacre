@@ -131,6 +131,7 @@ See [the naming reference](reference/naming.md) for the full list.
 const SKILL_FILES = {
   'SKILL.md': SKILL_MD,
   'reference/naming.md': '# Naming\n\nTopic first, then the year when a policy is versioned by year: `travel-2026`.\n',
+  'reference/front.md': '---\nhidden: this line is part of the file\n---\n\nBody.\n',
   'reference/owners.md': '# Owners\n\n| Topic | Owner |\n|---|---|\n| leave | people-ops |\n| expenses | finance |\n',
   'scripts/check-names.py': 'import sys\n\nfor line in sys.stdin:\n    print(line.strip().lower())\n',
 }
@@ -316,12 +317,15 @@ const SCENARIOS = [
     },
     check: async (frame) => {
       const files = await frame.locator('.tree button').count()
-      if (files !== 4) throw new Error(`the tree shows ${String(files)} files, expected 4`)
+      if (files !== 5) throw new Error(`the tree shows ${String(files)} files, expected 5`)
       if ((await frame.locator('.md h3').first().textContent()) !== 'Handbook') throw new Error('SKILL.md is not rendered')
       if ((await frame.locator('.replace').count()) !== 1) throw new Error('a writable skill offers no load')
       // A file opened from the tree is fetched through the host and shown.
       await frame.locator('.tree button', { hasText: 'naming.md' }).click()
       await frame.locator('.viewer-bar code', { hasText: 'reference/naming.md' }).waitFor()
+      // Only SKILL.md has frontmatter; anywhere else the block is content.
+      await frame.locator('.tree button', { hasText: 'front.md' }).click()
+      await frame.locator('.md', { hasText: 'this line is part of the file' }).waitFor({ timeout: 5000 })
       await frame.locator('.tree button', { hasText: 'SKILL.md' }).click()
       await frame.locator('.viewer-bar code', { hasText: 'SKILL.md' }).waitFor()
     },
@@ -486,7 +490,7 @@ const SCENARIOS = [
     calls: {
       revoke_connection: (args) => {
         if (args.connection !== 'c1') throw new Error(`proposed revoking ${String(args.connection)}, not the row pressed`)
-        return new WithMeta({ proposed: "End Claude's connection, acting as dana@example.com. It stops on its next request.", details: [] }, PANEL_META)
+        return new WithMeta({ proposed: "End Claude's connection, acting as dana@example.com. It stops on its next request.", details: [{ label: 'application', value: 'Claude' }] }, PANEL_META)
       },
       apply_proposal: applyFromPanel,
       list_connections: () => CONNECTIONS(true),
@@ -496,6 +500,8 @@ const SCENARIOS = [
       if ((await frame.locator('button', { hasText: 'Revoke' }).count()) !== 2) throw new Error('a revoked connection is offered a Revoke')
       await frame.locator('button', { hasText: 'Revoke' }).first().click()
       await frame.locator('.confirm .what', { hasText: "End Claude's connection" }).waitFor()
+      // What the change consists of is in the box Apply is in, not only its sentence.
+      await frame.locator('.confirm dd', { hasText: 'Claude' }).waitFor({ timeout: 5000 })
       // Nothing is revoked until Apply.
       if ((await frame.locator('td .chip-deny', { hasText: 'revoked' }).count()) !== 1) throw new Error('a proposal changed the listing before Apply')
       await frame.locator('.confirm button', { hasText: 'Apply' }).click()

@@ -613,7 +613,7 @@ export function loadMailConfig(env: NodeJS.ProcessEnv = process.env): MailConfig
     ])
   }
   if (parsed.hostname === '') {
-    throw new ConfigError([`NACRE_SMTP_URL names no host: ${String(url)}.`])
+    throw new ConfigError([`NACRE_SMTP_URL names no host: ${shownValue(String(url))}.`])
   }
 
   return { url: url as string, from: from as string }
@@ -1072,24 +1072,42 @@ class Reader {
    * first — which is this repository's standing answer to a fix that landed in
    * one place and not in its sibling.
    */
+  /** `redis://` or `rediss://`, and nothing that would be read as one of them. */
+  redis(key: string): string {
+    const raw = this.required(key)
+    if (raw !== '' && !/^rediss?:$/.test(safeProtocol(raw))) {
+      // Not echoed: this URL carries the password.
+      this.problems.push(`${key} must be a redis:// or rediss:// URL, for example redis://redis:6379/0`)
+    }
+    return raw
+  }
+
   url(key: string, { required = true } = {}): string {
     const raw = required ? this.required(key) : (this.optional(key) ?? '')
     if (raw === '') return ''
     try {
       new URL(raw)
     } catch {
-      this.problems.push(`${key} is not a URL: ${JSON.stringify(raw)}`)
+      this.problems.push(`${key} is not a URL: ${shownValue(raw)}`)
       return raw
     }
     if (!/^https?:$/.test(safeProtocol(raw))) {
       this.problems.push(
-        `${key} must be an http or https URL, and is ${JSON.stringify(raw)}. ` +
+        `${key} must be an http or https URL, and is ${shownValue(raw)}. ` +
           'A bare host and port parses as a URL — the host ends up empty and every ' +
           'request goes nowhere.',
       )
     }
     return raw
   }
+}
+
+/**
+ * A refused value as a log may carry it. A URL's credentials sit before an `@`,
+ * and a value too broken to parse cannot be trimmed down to the rest.
+ */
+function shownValue(raw: string): string {
+  return raw.includes('@') ? '(not shown: it holds credentials)' : JSON.stringify(raw)
 }
 
 /** The protocol, or an empty string when the value does not parse at all. */
@@ -1189,7 +1207,7 @@ export function loadConfig(env: Env = process.env): Config {
     qdrantShards: r.number('NACRE_QDRANT_SHARDS', 1, { min: 1, max: 1024 }),
     qdrantReplicationFactor: r.number('NACRE_QDRANT_REPLICATION_FACTOR', 1, { min: 1, max: 16 }),
     vectorTenancy: r.oneOf('NACRE_VECTOR_TENANCY', ['collection', 'shared'] as const, 'collection'),
-    redisUrl: r.required('NACRE_REDIS_URL'),
+    redisUrl: r.redis('NACRE_REDIS_URL'),
 
     // Still validated as a URL when it is set — an unparseable one is a
     // refusal here, not a surprise inside `init`.

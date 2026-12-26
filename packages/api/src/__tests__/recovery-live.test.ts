@@ -1,4 +1,5 @@
 import { createPool, hashPassword, verifyPassword, withOrg, type Mailer, type Message } from '@nacre.work/core'
+import { PostgresUsers } from '../principals.js'
 import type { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -141,6 +142,25 @@ when('password recovery', () => {
       ),
     )
     expect(await recovery.redeem(token, 'yet another long password')).toBe('refused')
+  })
+
+  it('a password set any other way ends the link', async () => {
+    const link = async () => {
+      await recovery.request('dana@recover.test')
+      return linkIn(sent.at(-1)!)
+    }
+    const admin = { orgId, principal: { type: 'user' as const, id: '00000000-0000-4000-8000-000000000000' }, role: 'org_admin' as const }
+    const users = new PostgresUsers(pool)
+    await pool.query("INSERT INTO users (org_id, email, role) VALUES ($1,'second@recover.test','org_admin')", [orgId])
+
+    const beforeReset = await link()
+    expect(await users.resetPassword(admin, userId)).toHaveProperty('password')
+    expect(await recovery.redeem(beforeReset, 'a password after the reset')).toBe('refused')
+
+    const beforeDisable = await link()
+    expect(await users.update(admin, userId, { disabled: true })).toBe('updated')
+    await users.update(admin, userId, { disabled: false })
+    expect(await recovery.redeem(beforeDisable, 'a password after re-enabling')).toBe('refused')
   })
 
   it('is silent about an account that has been disabled', async () => {

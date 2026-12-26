@@ -70,6 +70,11 @@ export interface AuthContext {
  * lookup here that exists to be *immediate*: it answers "may this authority
  * still be exercised", and the answer changes when an administrator acts.
  */
+export interface Accounts {
+  /** The account's role now, or `undefined` where it may not act at all. */
+  standing(orgId: string, userId: string): Promise<{ readonly role: OrgRole } | undefined>
+}
+
 export interface Delegations {
   /**
    * The delegation, or `undefined` when it must not be exercised.
@@ -156,6 +161,17 @@ export interface VerifyOptions {
    * accepted as its user. Invariant 3: a check that cannot run denies.
    */
   readonly delegations?: Delegations
+  /**
+   * The account behind a user's own token, read on every request.
+   *
+   * A JWT says what was true when it was signed. Without this read a disabled
+   * account kept its authority until the token expired, and an administrator
+   * demoted or disabled could use that window to enable themselves again, or
+   * mint a service key that outlives it. Where it is wired, the role is the
+   * database's and not the claim's. `undefined` is no such account, a disabled
+   * one, or one in a deleted organization — one refusal.
+   */
+  readonly accounts?: Accounts
   /**
    * `admin` on the administrative MCP's verifier, and absent everywhere else.
    *
@@ -295,15 +311,36 @@ export function delegatedLayers(
  */
 const FORBIDDEN_KEYS = ['org_id', 'orgId', 'organization', 'organization_id', 'tenant', 'tenant_id']
 
-export function findTenantOverride(value: unknown, path: string[] = []): string | undefined {
+/**
+ * Walked with a stack of its own and one parent link per object, and the path
+ * is assembled only for a key that is actually refused. The recursive version
+ * copied the whole path for every entry, so the cost was depth times breadth:
+ * a megabyte nested a few thousand deep held the event loop, which every
+ * organization shares, before the request had been counted against anything —
+ * and one nested past the call stack was a `500`.
+ */
+export function findTenantOverride(value: unknown): string | undefined {
+  interface Frame {
+    readonly value: object
+    readonly key: string
+    readonly parent: Frame | undefined
+  }
   if (value === null || typeof value !== 'object') return undefined
 
-  for (const [key, nested] of Object.entries(value)) {
-    if (FORBIDDEN_KEYS.includes(key)) return [...path, key].join('.')
-    // Nested, because a body that cannot say org_id at the top level will say
-    // it one level down.
-    const deeper = findTenantOverride(nested, [...path, key])
-    if (deeper !== undefined) return deeper
+  const pending: Frame[] = [{ value, key: '', parent: undefined }]
+  for (let frame = pending.pop(); frame !== undefined; frame = pending.pop()) {
+    const object = frame.value as Record<string, unknown>
+    // Nested as well as top-level, because a body that cannot say org_id at the
+    // top will say it one level down.
+    for (const key in object) {
+      if (FORBIDDEN_KEYS.includes(key)) {
+        const path = [key]
+        for (let at = frame; at.parent !== undefined; at = at.parent) path.unshift(at.key)
+        return path.join('.')
+      }
+      const nested = object[key]
+      if (nested !== null && typeof nested === 'object') pending.push({ value: nested, key, parent: frame })
+    }
   }
   return undefined
 }
@@ -324,7 +361,10 @@ export function rejectTenantOverride(
 ): Problem | undefined {
   const inBody = findTenantOverride(body)
   if (inBody !== undefined) {
-    return forbidden(instance, requestId, `The organization comes from the token. Remove '${inBody}'.`)
+    // The path is the caller's own text, and it is journaled: cut, keeping the
+    // end, which is where the refused field is.
+    const named = inBody.length > 200 ? `…${inBody.slice(-200)}` : inBody
+    return forbidden(instance, requestId, `The organization comes from the token. Remove '${named}'.`)
   }
 
   for (const key of FORBIDDEN_KEYS) {
@@ -382,6 +422,7 @@ type Refusal =
   | 'claims_incomplete'
   | 'delegation_claim_malformed'
   | 'delegations_unavailable'
+  | 'account_unavailable'
   | 'delegation_unresolved'
   | 'delegation_subject_mismatch'
   | 'delegation_surface_mismatch'
@@ -592,7 +633,10 @@ export async function authenticate(
     // keeps it out; this is the line that still holds if the two audiences
     // were ever configured to the same string.
     if (options.surface === 'admin') return refuse('admin_surface_not_delegated', 'The token is not valid.', { org })
-    return base
+    if (type !== 'user' || options.accounts === undefined) return base
+    const account = await options.accounts.standing(org, sub)
+    if (account === undefined) return refuse('account_unavailable', 'The token is not valid.', { org })
+    return { ...base, role: account.role }
   }
 
   // ── a delegated token ──

@@ -1,5 +1,6 @@
-import { connect, type Socket } from 'node:net'
+import { connect, isIP, type Socket } from 'node:net'
 import { once } from 'node:events'
+import { connect as connectTls } from 'node:tls'
 
 /**
  * A very small Redis client.
@@ -56,14 +57,22 @@ export class Redis {
 
   constructor(options: RedisOptions) {
     this.#url = new URL(options.url)
+    // By name: any other scheme would be spoken to in plaintext.
+    if (this.#url.protocol !== 'redis:' && this.#url.protocol !== 'rediss:') {
+      throw new RedisError(`a redis URL is redis:// or rediss://, not ${this.#url.protocol}//`)
+    }
     this.#timeoutMs = options.timeoutMs ?? 2000
   }
 
   async #connectOnce(): Promise<void> {
-    const socket = connect({
-      host: this.#url.hostname,
-      port: Number(this.#url.port || 6379),
-    })
+    const host = this.#url.hostname.replace(/^\[|\]$/g, '') || 'localhost'
+    const port = Number(this.#url.port || 6379)
+    // `rediss:` is TLS with the certificate verified, the name included. A
+    // private authority is trusted through `NODE_EXTRA_CA_CERTS`.
+    const secure = this.#url.protocol === 'rediss:'
+    const socket: Socket = secure
+      ? connectTls({ host, port, ...(isIP(host) === 0 ? { servername: host } : {}) })
+      : connect({ host, port })
     socket.setNoDelay(true)
 
     // A connect deadline, which `#timeoutMs` alone did not give: that guards
@@ -101,7 +110,9 @@ export class Redis {
       if (this.#socket === socket || this.#socket === undefined) fail(undefined)
     })
 
-    await once(socket, 'connect')
+    // For TLS the handshake, and with it the certificate check, comes first:
+    // the password is not written to a peer that has not passed it.
+    await once(socket, secure ? 'secureConnect' : 'connect')
     // The deadline was for connecting. Replies have their own, per command.
     socket.setTimeout(0)
     this.#socket = socket

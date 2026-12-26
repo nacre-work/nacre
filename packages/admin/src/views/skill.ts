@@ -2,9 +2,9 @@ import type { BaseSkill, Layer, SkillFiles, SkillLevel, SkillVersion, SkillWrite
 
 import { client, explain } from '../api.js'
 import { ago, clear, h } from '../dom.js'
-import { renderMarkdown, splitFrontmatter } from '../markdown.js'
+import { renderMarkdown, renderedParts } from '../markdown.js'
 import { names, type Names } from '../names.js'
-import { carriesScripts, fileTree, folderFiles, orderPaths, writtenBy, type PickedFile, type TreeNode } from '../skillfiles.js'
+import { carriesScripts, fileTree, folderFiles, orderPaths, revealHidden, writtenBy, zipPaths, type PickedFile, type TreeNode } from '../skillfiles.js'
 
 /**
  * One skill at one level, drawn the same way wherever it appears.
@@ -329,7 +329,8 @@ function viewer(files: SkillFiles): HTMLElement {
       ))
     }
     if (markdown && mode === 'rendered') {
-      const { body } = splitFrontmatter(text)
+      const { front, body } = renderedParts(selected, text)
+      if (front !== undefined) pane.append(h('pre', { class: 'skill-source' }, front))
       pane.append(renderMarkdown(body, {
         files: known,
         open: (path) => {
@@ -471,10 +472,17 @@ function reviewFolder(level: SkillLevel, folder: ReturnType<typeof folderFiles>,
 
 function reviewZip(level: SkillLevel, name: string, bytes: Uint8Array, basedOn: number, redraw: () => void): void {
   const write = h('button', { type: 'button', class: 'btn btn-primary' }, 'Write as a new version')
+  const paths = orderPaths(zipPaths(bytes) ?? [])
   const { dialog, message, actions } = dialogShell('Load a .zip',
     h('p', { class: 'hint' },
       h('code', {}, name), ` (${String(Math.max(1, Math.round(bytes.byteLength / 1024)))} KB) becomes the new version — a skill as Claude exports one. ` +
       'The server opens it and checks it the same way it checks a folder; nothing is merged with the current version.'),
+    paths.length > 0
+      ? h('ul', { class: 'plain skill-review' }, ...paths.map((p) => h('li', {}, h('code', {}, revealHidden(p)))))
+      : null,
+    carriesScripts(paths)
+      ? h('p', { class: 'warn' }, 'This archive carries scripts. An agent that follows this skill runs them on its own side, so read them first.')
+      : null,
   )
   actions.append(h('button', { type: 'button', class: 'btn', onclick: () => { dialog.close() } }, 'Cancel'), write)
   write.addEventListener('click', () => {

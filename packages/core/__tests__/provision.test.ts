@@ -120,14 +120,20 @@ when('provisionInPostgres', () => {
     // passwords existed, or by a run that passed none, must still be able to
     // get one — otherwise "it is not printed again" becomes "there is no way
     // to have one".
-    // Its own address, because the tests above share one row and this needs an
-    // administrator who has never had a password rather than one who has.
-    const fresh = { ...options, email: 'nopassword@inittest.test' }
+    // Its own organization, because the tests above share one and this needs an
+    // administrator who has never had a password and is alone in theirs.
+    const fresh = { ...options, slug: 'inittest-nopassword', email: 'nopassword@inittest.test' }
+    await pool.query('DELETE FROM organizations WHERE slug = $1', [fresh.slug])
 
-    const none = await provisionInPostgres(pool, fresh, PROVIDER, 'org_inittest')
+    const none = await provisionInPostgres(pool, fresh, PROVIDER, 'org_inittest_nopassword')
     expect(none.passwordSet).toBe(false)
 
-    const set = await provisionInPostgres(pool, { ...fresh, passwordHash: STORED_LATER }, PROVIDER, 'org_inittest')
+    const set = await provisionInPostgres(
+      pool,
+      { ...fresh, passwordHash: STORED_LATER },
+      PROVIDER,
+      'org_inittest_nopassword',
+    )
     expect(set.passwordSet).toBe(true)
   })
 

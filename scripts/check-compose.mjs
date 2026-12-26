@@ -209,6 +209,41 @@ if (rendered.status !== 0) {
 }
 
 /**
+ * ─── The API trusts its one proxy, and is reachable only through it ─────────
+ *
+ * The sign-in limits count per client. `web` proxies the API, so at
+ * `NACRE_TRUST_PROXY=0` every person is one client; and with the API's own port
+ * published beside the proxy, a count of 1 lets a direct caller name itself.
+ * Rendered against `.env.example`, which `quickstart.md` copies and which
+ * overrides the default if it sets the variable.
+ */
+{
+  const scratchApi = mkdtempSync(join(tmpdir(), 'nacre-compose-'))
+  copyFileSync('.env.example', join(scratchApi, '.env'))
+  const minimal = spawnSync(
+    'docker',
+    ['compose', '--project-directory', scratchApi, '-f', 'docker-compose.yml', '--profile', 'minimal', 'config', '--format', 'json'],
+    { encoding: 'utf8' },
+  )
+  rmSync(scratchApi, { recursive: true, force: true })
+  const api = minimal.status === 0 ? JSON.parse(minimal.stdout).services?.api : undefined
+  const hops = api?.environment?.NACRE_TRUST_PROXY
+  const open = (api?.ports ?? []).filter((port) => port.host_ip !== '127.0.0.1')
+  if (api === undefined || (api.ports ?? []).length === 0) {
+    console.error('::error::no api service with a published port to hold the trusted-proxy rule against')
+    failed = true
+  } else if (hops !== '1' || open.length > 0) {
+    console.error(
+      `::error::api gets NACRE_TRUST_PROXY=${String(hops)} and publishes ${String(open.length)} port(s) beyond loopback; ` +
+        'it must trust the `web` proxy and not be reachable around it.',
+    )
+    failed = true
+  } else {
+    console.log('api: trusts the one proxy in front of it, and its own port is loopback only')
+  }
+}
+
+/**
  * ─── Every compose file named as one to load exists ──────────────────────────
  *
  * Deleting `docker-compose.apple-silicon.yml` is what this is here for. The

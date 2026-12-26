@@ -224,6 +224,8 @@ export class NacreClient {
     options.signal?.addEventListener('abort', onAbort, { once: true })
 
     let response: Response
+    let text = ''
+    let bytes: Uint8Array | undefined
     try {
       // No `content-type` for a multipart body: `fetch` writes it with the
       // boundary it chose, and a header set here would name a boundary that
@@ -243,6 +245,13 @@ export class NacreClient {
         ...(options.raw === undefined ? {} : { body: new Uint8Array(options.raw.bytes) }),
         signal: controller.signal,
       })
+      // The body inside the same `try`: a response's headers can arrive at
+      // once and its body never, and the timeout and the caller's signal cover
+      // the request rather than the first half of it.
+      if (response.status !== 204) {
+        if (options.bytes === true && response.ok) bytes = new Uint8Array(await response.arrayBuffer())
+        else text = await response.text()
+      }
     } catch (cause) {
       throw new NacreTransportError(
         options.signal?.aborted === true
@@ -257,15 +266,17 @@ export class NacreClient {
     }
 
     if (response.status === 204) return undefined
-    if (options.bytes === true && response.ok) return new Uint8Array(await response.arrayBuffer())
+    if (bytes !== undefined) return bytes
 
-    const text = await response.text()
+    // An upload ticket is the whole credential for its redemption, and an
+    // error message ends up in logs.
+    const path = options.path.replace(/^\/v1\/uploads\/[^?]+/, '/v1/uploads/{ticket}')
     let parsed: unknown
     try {
       parsed = text.length === 0 ? undefined : JSON.parse(text)
     } catch (cause) {
       throw new NacreTransportError(
-        `${options.method} ${options.path} answered ${response.status} with a body that is not JSON`,
+        `${options.method} ${path} answered ${response.status} with a body that is not JSON`,
         response.status,
         { cause },
       )
@@ -280,7 +291,7 @@ export class NacreClient {
       throw new NacreError(parsed, retryAfterOf(response.headers.get('retry-after')))
     }
     throw new NacreTransportError(
-      `${options.method} ${options.path} answered ${response.status} without a problem document; ` +
+      `${options.method} ${path} answered ${response.status} without a problem document; ` +
         'something between this client and the API answered instead',
       response.status,
     )
@@ -2078,12 +2089,18 @@ export class NacreClient {
      *
      * Nothing counts it until `confirm`: a secret that has never produced a
      * correct code is one that did not reach an authenticator.
+     *
+     * On an account that already has a factor, `proof` is a current code, a
+     * recovery code or a key's assertion from it; without one the server
+     * refuses.
      */
-    begin: async (input: { label?: string } = {}): Promise<BegunSecondFactor> => {
+    begin: async (
+      input: { label?: string; proof?: string | WebAuthnAssertion } = {},
+    ): Promise<BegunSecondFactor> => {
       const body = (await this.#request({
         method: 'POST',
         path: '/v1/me/second-factor',
-        body: input.label === undefined ? {} : { label: input.label },
+        body: { ...(input.label === undefined ? {} : { label: input.label }), ...proofJson(input.proof) },
       })) as Record<string, unknown>
       return {
         id: String(body.id ?? ''),
@@ -2113,7 +2130,7 @@ export class NacreClient {
       await this.#request({
         method: 'DELETE',
         path: `/v1/me/second-factor/${encodeURIComponent(id)}`,
-        body: typeof proof === 'string' ? { code: proof } : { assertion: assertionJson(proof) },
+        body: proofJson(proof),
       })
     },
 
@@ -2123,10 +2140,14 @@ export class NacreClient {
      * The challenge has to exist on the server before the browser is asked for
      * anything, or the signature would be over a number the client chose.
      */
-    beginWebAuthn: async (): Promise<WebAuthnRegistrationOptions> => {
+    beginWebAuthn: async (
+      /** From a factor already enrolled. Required when there is one. */
+      proof?: string | WebAuthnAssertion,
+    ): Promise<WebAuthnRegistrationOptions> => {
       const body = (await this.#request({
         method: 'POST',
         path: '/v1/me/second-factor/webauthn',
+        body: proofJson(proof),
       })) as Record<string, unknown>
       const rp = (body.rp ?? {}) as Record<string, unknown>
       const user = (body.user ?? {}) as Record<string, unknown>
@@ -2301,6 +2322,12 @@ function secondFactorFrom(f: Record<string, unknown>): SecondFactor {
     createdAt: String(f.created_at ?? ''),
     lastUsedAt: f.last_used_at === null || f.last_used_at === undefined ? null : String(f.last_used_at),
   }
+}
+
+/** A proof of possession as the body carries it: a code, or an assertion. */
+function proofJson(proof: string | WebAuthnAssertion | undefined): Record<string, unknown> {
+  if (proof === undefined) return {}
+  return typeof proof === 'string' ? { code: proof } : { assertion: assertionJson(proof) }
 }
 
 /** One writer for the wire shape, so two call sites cannot spell it two ways. */

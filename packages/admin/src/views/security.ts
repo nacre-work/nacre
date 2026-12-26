@@ -1,4 +1,4 @@
-import type { SecondFactor, SecondFactorKind } from '@nacre.work/sdk'
+import type { SecondFactor, SecondFactorKind, WebAuthnAssertion } from '@nacre.work/sdk'
 
 import { changeOwnPassword, client, explain } from '../api.js'
 import { clear, copyControl, h } from '../dom.js'
@@ -265,13 +265,13 @@ function addButtons(state: Factors, root: HTMLElement, cls: string): readonly HT
       // the installation does offer this, and hiding it would say otherwise.
       // The note under the panel is what says why.
       ...(webauthn.usable() ? {} : { disabled: 'disabled' }),
-      onclick: () => void enrolKey(root),
+      onclick: () => void enrolKey(state, root),
     }, 'Add a security key'))
   }
   if (state.kinds.includes('totp')) {
     buttons.push(h('button', {
       class: buttons.length === 0 ? cls : 'btn',
-      onclick: () => void enrol(root),
+      onclick: () => void enrol(state, root),
     }, 'Add an authenticator app'))
   }
   return buttons
@@ -319,6 +319,41 @@ function enrolled(state: Factors, root: HTMLElement): HTMLElement {
 }
 
 /**
+ * The proof adding a factor takes where the account already has one.
+ *
+ * A code — from an authenticator, or a recovery code — and where the field is
+ * left empty, one of the keys already enrolled. Nothing is asked of an account
+ * with no factor yet.
+ */
+function currentProof(state: Factors): {
+  readonly fields: readonly HTMLElement[]
+  readonly read: () => Promise<string | WebAuthnAssertion | undefined>
+} {
+  if (state.items.length === 0) return { fields: [], read: async () => undefined }
+  const hasKey = state.items.some((f) => f.kind === 'webauthn') && webauthn.usable()
+  const code = h('input', {
+    class: 'input',
+    autocomplete: 'one-time-code',
+    placeholder: '000000',
+    'aria-label': 'Current code',
+  }) as HTMLInputElement
+  return {
+    fields: [
+      h('label', { class: 'field' }, h('span', {}, 'Current code'), code),
+      h('p', { class: 'hint' },
+        hasKey
+          ? 'From the factor you already have, or a recovery code. Leave it empty to use a security key instead.'
+          : 'From the authenticator you already have, or a recovery code.'),
+    ],
+    read: async () => {
+      const typed = code.value.trim()
+      if (typed !== '' || !hasKey) return typed === '' ? undefined : typed
+      return webauthn.get(await client().secondFactor.beginWebAuthnProof())
+    },
+  }
+}
+
+/**
  * Enrolling a security key, which is one dialog rather than two steps.
  *
  * The authenticator's own prompt is the second step, and it belongs to the
@@ -326,7 +361,8 @@ function enrolled(state: Factors, root: HTMLElement): HTMLElement {
  * attestation *is* the proof the credential arrived, which is the difference
  * from a shared secret handed over and only later shown to have landed.
  */
-async function enrolKey(root: HTMLElement): Promise<void> {
+async function enrolKey(state: Factors, root: HTMLElement): Promise<void> {
+  const current = currentProof(state)
   const message = h('p', { class: 'form-message' })
   const label = h('input', { class: 'input', value: 'Security key', 'aria-label': 'Name' }) as HTMLInputElement
 
@@ -335,6 +371,7 @@ async function enrolKey(root: HTMLElement): Promise<void> {
       h('h2', {}, 'Add a security key'),
       h('label', { class: 'field' }, h('span', {}, 'Name'), label),
       h('p', { class: 'hint' }, 'Two keys need telling apart later.'),
+      ...current.fields,
       h('p', {}, 'Your browser will ask for the key, or for the authenticator built into this device. Nothing about it is stored here except a public key — there is no secret on this side to leak.'),
       message,
       h('div', { class: 'dialog-actions' },
@@ -348,7 +385,7 @@ async function enrolKey(root: HTMLElement): Promise<void> {
             message.className = 'form-message'
             message.textContent = 'Waiting for the authenticator…'
             try {
-              const options = await client().secondFactor.beginWebAuthn()
+              const options = await client().secondFactor.beginWebAuthn(await current.read())
               const made = await webauthn.create(options)
               const confirmed = await client().secondFactor.finishWebAuthn({
                 ...made,
@@ -385,16 +422,19 @@ async function enrolKey(root: HTMLElement): Promise<void> {
  * this console is served over plain HTTP on a private network more often than
  * not, and a person with a desktop authenticator has nothing to scan with.
  */
-async function enrol(root: HTMLElement): Promise<void> {
+async function enrol(state: Factors, root: HTMLElement): Promise<void> {
+  const current = currentProof(state)
   const message = h('p', { class: 'form-message' })
   const label = h('input', { class: 'input', value: 'Authenticator', 'aria-label': 'Name' }) as HTMLInputElement
   const step = h('div', {})
+  const proofFields = h('div', {}, ...current.fields)
 
   const dialog = h('dialog', { class: 'dialog' },
     h('div', {},
       h('h2', {}, 'Add an authenticator'),
       h('label', { class: 'field' }, h('span', {}, 'Name'), label),
       h('p', { class: 'hint' }, 'Two phones need telling apart later.'),
+      proofFields,
       step,
       message,
       h('div', { class: 'dialog-actions' },
@@ -408,10 +448,15 @@ async function enrol(root: HTMLElement): Promise<void> {
             message.className = 'form-message'
             message.textContent = 'Preparing…'
             try {
-              const begun = await client().secondFactor.begin({ label: label.value.trim() })
+              const proof = await current.read()
+              const begun = await client().secondFactor.begin({
+                label: label.value.trim(),
+                ...(proof === undefined ? {} : { proof }),
+              })
               message.textContent = ''
               label.disabled = true
               button.remove()
+              proofFields.remove()
               clear(step)
               step.append(second(begun, dialog, root, message))
             } catch (error) {

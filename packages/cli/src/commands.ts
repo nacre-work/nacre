@@ -1,4 +1,15 @@
-import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from 'node:fs'
 import { basename, join, relative, sep } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 
@@ -6,6 +17,7 @@ import { NacreClient, type Job, type SearchHit } from '@nacre.work/sdk'
 
 import { flag, integer, option, UsageError, type Parsed } from './args.js'
 import { loadSession, saveSession, type Session } from './config.js'
+import { clean, printable } from './printable.js'
 import type { Outcome } from './run.js'
 
 /**
@@ -48,8 +60,10 @@ export function requireClient(context: Context): NacreClient {
 }
 
 /** `--json` prints the object; otherwise the caller's own rendering. */
-export function render(context: Context, value: unknown, human: () => string): string {
-  return flag(context.parsed, 'json') ? JSON.stringify(value, null, 2) : human()
+export function render<T>(context: Context, value: T, human: (safe: T) => string): string {
+  // The renderer is handed a copy with control characters escaped, so it reads
+  // its argument and never the response it came from.
+  return flag(context.parsed, 'json') ? JSON.stringify(value, null, 2) : human(clean(value))
 }
 
 export async function login(context: Context): Promise<string> {
@@ -114,7 +128,7 @@ export async function login(context: Context): Promise<string> {
    */
   if ('secondFactorEnrolmentRequired' in session) {
     throw new Error(
-      `${session.reason}\nEnrol one in the admin console at ${url}, then sign in here again.`,
+      `${printable(session.reason)}\nEnrol one in the admin console at ${url}, then sign in here again.`,
     )
   }
 
@@ -124,14 +138,14 @@ export async function login(context: Context): Promise<string> {
   )
   const who = await context.clientFor({ baseUrl: url, token: session.accessToken }).me()
 
-  return `Signed in to ${url} as ${who.principalId} (${who.role}) in ${who.organization}.\nSession written to ${path}, readable only by you.`
+  return `Signed in to ${url} as ${printable(who.principalId)} (${printable(who.role)}) in ${printable(who.organization)}.\nSession written to ${path}, readable only by you.`
 }
 
 export async function whoami(context: Context): Promise<string> {
   const session = requireSession(context)
   const self = await context.clientFor(session).me()
 
-  return render(context, self, () =>
+  return render(context, self, (self) =>
     [
       `endpoint      ${session.baseUrl}`,
       `organization  ${self.organization}`,
@@ -150,7 +164,7 @@ export async function layers(context: Context): Promise<string> {
 
   const list = await client.layers.list()
 
-  return render(context, list, () => {
+  return render(context, list, (list) => {
     // Not an error and not an empty table: a caller with no readable layer is
     // the ordinary state of a member nobody has granted anything yet, and the
     // useful thing to say is what to do about it.
@@ -209,7 +223,7 @@ async function createLayer(context: Context, client: NacreClient): Promise<strin
   // admin on it, and those are deliberately the same answer.
   if (created === undefined) throw new Error(`Refused: no workspace ${workspace.slug} you may create a layer in.`)
 
-  return render(context, created, () => `Created layer ${created.slug} in ${workspace.slug}.`)
+  return render(context, created, (created) => `Created layer ${created.slug} in ${printable(workspace.slug)}.`)
 }
 
 export async function grant(context: Context): Promise<string> {
@@ -336,6 +350,40 @@ function extensionOf(name: string): string {
   return dot === -1 ? '' : name.slice(dot).toLowerCase()
 }
 
+/**
+ * Read a file that was found under `root`, and nothing outside it.
+ *
+ * The listing and the read are apart in time, and somebody who can write into
+ * the directory can swap a name, or a parent of it, for a link in between. So
+ * the file is opened first, without following a link in the last component,
+ * and what was opened is then asked where it really is: that is the file read,
+ * whatever the path names by now. `root` is already a real path.
+ */
+export function readInside(root: string, path: string): string {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  const fd = openSync(path, flags)
+  try {
+    const opened = fstatSync(fd)
+    if (!opened.isFile() || !locate(fd, path, opened).startsWith(root.endsWith(sep) ? root : root + sep)) {
+      throw new Error(`refused ${printable(path)}: it is not a file inside ${printable(root)}`)
+    }
+    return readFileSync(fd, 'utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function locate(fd: number, path: string, opened: { dev: number; ino: number }): string {
+  try {
+    return readlinkSync(`/proc/self/fd/${fd}`)
+  } catch {
+    // No procfs: resolve the name again and require it to be the same file.
+    const real = realpathSync(path)
+    const found = statSync(real)
+    return found.dev === opened.dev && found.ino === opened.ino ? real : ''
+  }
+}
+
 export async function ingest(context: Context): Promise<Outcome> {
   const client = requireClient(context)
   const layer = option(context.parsed, 'layer')
@@ -345,7 +393,12 @@ export async function ingest(context: Context): Promise<Outcome> {
     throw new UsageError('nacre ingest <file or directory>... --layer <slug>')
   }
 
-  const files = targets.flatMap((target) => collect(target))
+  // A file named on the command line is read as named. One found by walking a
+  // directory has to still be inside it when it is read.
+  const files = targets.flatMap((target) => {
+    const root = statSync(target).isDirectory() ? realpathSync(target) : undefined
+    return collect(target).map((file) => ({ ...file, root }))
+  })
   if (files.length === 0) {
     throw new UsageError(
       `Nothing to ingest: no text files under ${targets.join(', ')}. ` +
@@ -366,7 +419,7 @@ export async function ingest(context: Context): Promise<Outcome> {
       layer,
       externalId: file.externalId,
       title: basename(file.path),
-      content: readFileSync(file.path, 'utf8'),
+      content: file.root === undefined ? readFileSync(file.path, 'utf8') : readInside(file.root, file.path),
     })
     if (outcome.unchanged) unchanged += 1
     else queued.push({ externalId: file.externalId, jobId: outcome.jobId })
@@ -381,14 +434,14 @@ export async function ingest(context: Context): Promise<Outcome> {
   const output = render(
     context,
     { indexed: results.length - failed.length, unchanged, failed: failed.map(describe) },
-    () => {
+    (summary) => {
       const lines = [
         `${results.length - failed.length} indexed, ${unchanged} unchanged, ${failed.length} failed.`,
       ]
       // Every failure by name. A count alone is the version of this that gets
       // ignored, and the reason is on the job rather than in a log the person
       // running a CLI has no access to.
-      for (const item of failed) lines.push(`  ${item.externalId}: ${reasonOf(item.job)}`)
+      for (const item of summary.failed) lines.push(`  ${item.externalId}: ${item.error ?? item.status}`)
       return lines.join('\n')
     },
   )
@@ -448,6 +501,9 @@ async function watch(
   const pending = new Set<string>()
   let timer: NodeJS.Timeout | undefined
 
+  // Resolved now, so a watched directory replaced later is not followed.
+  const roots = new Map(directories.map((directory) => [directory, realpathSync(directory)]))
+
   const flush = async () => {
     timer = undefined
     const batch = [...pending]
@@ -461,27 +517,30 @@ async function watch(
         // what it is — and a path a symlink was planted at is exactly the
         // `collect()` gap one surface over: `readFileSync` below follows it
         // to whatever it points at. `lstatSync` is what a plain read never
-        // calls, because it is the one that does not follow.
+        // calls, because it is the one that does not follow. `readInside`
+        // below covers a parent directory, and a swap after this line.
         if (lstatSync(path).isSymbolicLink()) {
-          process.stderr.write(`skipped ${path}: a symlink is not followed\n`)
+          process.stderr.write(`skipped ${printable(path)}: a symlink is not followed\n`)
           continue
         }
         const outcome = await client.documents.add({
           layer,
           externalId: relative(target, path).split(sep).join('/'),
           title: basename(path),
-          content: readFileSync(path, 'utf8'),
+          content: readInside(roots.get(target) as string, path),
         })
         if (outcome.unchanged) continue
         const job = await client.jobs.wait(outcome.jobId)
         process.stderr.write(
-          `${job?.status === 'indexed' ? 'indexed' : `failed: ${reasonOf(job)}`}  ${relative(target, path)}\n`,
+          `${job?.status === 'indexed' ? 'indexed' : `failed: ${printable(reasonOf(job))}`}  ${printable(relative(target, path))}\n`,
         )
       } catch (error) {
         // A file removed between the event and the read is the ordinary case,
         // and so is a partially written one. Neither is worth stopping a
         // watcher that is meant to run all day.
-        process.stderr.write(`skipped ${path}: ${error instanceof Error ? error.message : String(error)}\n`)
+        process.stderr.write(
+          `skipped ${printable(path)}: ${printable(error instanceof Error ? error.message : String(error))}\n`,
+        )
       }
     }
   }
@@ -509,7 +568,8 @@ async function watch(
 const describe = (item: { externalId: string; job: Job | undefined }) => ({
   externalId: item.externalId,
   status: item.job?.status ?? 'unknown',
-  error: item.job?.error ?? null,
+  // A job that is gone has neither, and the line has to say which happened.
+  error: item.job === undefined ? 'the job disappeared' : (item.job.error ?? null),
 })
 
 const reasonOf = (job: Job | undefined): string =>
@@ -526,6 +586,7 @@ export async function search(context: Context): Promise<string> {
     ...(layer === undefined ? {} : { layers: [layer] }),
   })
 
+  // `one` escapes for itself, so it reads the hits as they arrived.
   return render(context, hits, () => {
     // An empty result is an answer, not an error: it is what a caller with no
     // grant on anything matching sees, and it is indistinguishable from there
@@ -614,9 +675,9 @@ export async function evaluate(context: Context): Promise<Outcome> {
   // and it is the same arithmetic here.
   const recall = scored.reduce((total, item) => total + item.recall, 0) / scored.length
 
-  const output = render(context, { layer: layer.slug, topK, recall, queries: scored }, () => {
+  const output = render(context, { layer: layer.slug, topK, recall, queries: scored }, ({ queries }) => {
     const lines = [`recall@${topK} ${recall.toFixed(3)} over ${scored.length} quer${scored.length === 1 ? 'y' : 'ies'}`]
-    for (const item of scored) {
+    for (const item of queries) {
       lines.push(`  ${item.recall.toFixed(2)}  ${item.found}/${item.expected}  ${item.query}`)
       // The missing documents by name, because "0.60" tells nobody what to
       // look at and the whole point of running this is to look at something.
@@ -633,8 +694,10 @@ export async function evaluate(context: Context): Promise<Outcome> {
 }
 
 function one(hit: SearchHit): string {
-  const head = `${hit.score.toFixed(3)}  ${hit.layer}  ${hit.title ?? hit.documentId}`
-  const body = hit.text.replace(/\s+/g, ' ').trim()
+  const head = `${hit.score.toFixed(3)}  ${printable(hit.layer)}  ${printable(hit.title ?? hit.documentId)}`
+  // Whitespace folded first, so the snippet's line breaks become spaces rather
+  // than being shown as codes.
+  const body = printable(hit.text.replace(/\s+/g, ' ').trim())
   return `${head}\n  ${body.length > 240 ? `${body.slice(0, 240)}…` : body}`
 }
 

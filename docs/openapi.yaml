@@ -30,7 +30,7 @@ components:
       type: object
       required: [query]
       properties:
-        query: { type: string }
+        query: { type: string, maxLength: 8192 }
         layers:
           type: array
           items: { type: string }
@@ -500,7 +500,8 @@ components:
         Keys are lower case letters, digits and underscores — a key becomes a
         payload field name, and the vector store reads `.` as nested access.
         Values are scalars or lists of them; a nested object is refused rather
-        than flattened. At most 32 keys.
+        than flattened. At most 32 keys, and at most 8 KiB as JSON altogether.
+        No value may contain U+0000.
       additionalProperties:
         oneOf:
           - type: string
@@ -514,8 +515,8 @@ components:
       required: [layer]
       properties:
         layer:       { type: string }
-        external_id: { type: string, description: "Fixed at minting. Absent, the redeem's `filename` decides, then a generated id." }
-        title:       { type: string }
+        external_id: { type: string, maxLength: 2048, description: "Fixed at minting. Absent, the redeem's `filename` decides, then a generated id." }
+        title:       { type: string, maxLength: 2048 }
         metadata:
           type: object
           description: The same tags `IngestRequest` takes, validated at minting.
@@ -544,8 +545,8 @@ components:
       required: [layer]
       properties:
         layer:       { type: string }
-        external_id: { type: string, description: Idempotency key }
-        title:       { type: string }
+        external_id: { type: string, maxLength: 2048, description: Idempotency key }
+        title:       { type: string, maxLength: 2048 }
         content:     { type: string }
         url:         { type: string, format: uri }
         metadata:
@@ -1450,6 +1451,8 @@ paths:
         both succeed. Setting the password ends **every other session**: a reset
         is what somebody does when they think their password is known, and
         leaving the refresh tokens alive would leave whoever knows it signed in.
+        Applications connected to act as this person are disconnected, as on
+        `POST /me/password`.
 
 
         A password is at least 12 characters and there is no other rule. A
@@ -1759,8 +1762,8 @@ paths:
                 # same value the JSON body sends as an object.
                 layer:       { type: string }
                 file:        { type: string, format: binary, description: "UTF-8 text, or a binary document whose declared type is in the table (PDF, Office, OpenDocument, EPUB, RTF) and whose bytes carry that family's signature. Any other binary file is refused with 400." }
-                external_id: { type: string, description: "Defaults to the file part's filename." }
-                title:       { type: string }
+                external_id: { type: string, maxLength: 2048, description: "Defaults to the file part's filename." }
+                title:       { type: string, maxLength: 2048 }
                 metadata:    { type: string, description: "A JSON object, as text." }
             encoding:
               file: { contentType: 'text/plain, text/markdown, application/pdf, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.openxmlformats-officedocument.presentationml.presentation, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.oasis.opendocument.text, application/vnd.oasis.opendocument.presentation, application/vnd.oasis.opendocument.spreadsheet, application/epub+zip, application/rtf, application/octet-stream' }
@@ -2092,7 +2095,16 @@ paths:
         the client must adopt it. A `204` here would sign a person out of the
         browser they changed their password in.
 
+        Applications connected to act **as this person** are disconnected too,
+        and codes not yet exchanged are spent: a delegation renews without its
+        person, so ending only the sessions would leave one approved by whoever
+        knew the old password. Connections that act as a service account stay.
+        A recovery link and `POST /users/{id}/password` do the same.
+
         A second factor is untouched, the same as on a recovery link.
+
+        Attempts are counted per person, on the sign-in budget for one address;
+        past it the answer is `429`.
 
         A password is at least 12 characters and there is no other rule.
       requestBody:
@@ -2142,6 +2154,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '404':
           description: >
             A service account, which has no password, or a delegation, which was
@@ -2219,6 +2232,15 @@ paths:
         assuming. A security key goes through
         `POST /me/second-factor/webauthn` and needs no key to seal anything,
         since it stores a public key and no secret at all.
+
+        **An account that already has a factor proves it first**: `code` (from
+        an authenticator, or a recovery code) or `assertion` (from a security
+        key, over options from `POST /me/second-factor/webauthn/assert`).
+        Without that, a stolen session could add a factor of its own and use it
+        to remove the owner's. `400` with neither, `404` with a wrong one.
+        Confirming any factor discards every enrolment begun before it.
+        Through an enrolment challenge the proof is a `code`: that challenge
+        cannot ask for an assertion.
       tags: [auth]
       requestBody:
         required: false
@@ -2227,6 +2249,9 @@ paths:
             schema:
               type: object
               properties:
+                code: { type: string, description: 'From a factor already enrolled, or a recovery code.' }
+                assertion:
+                  allOf: [{ $ref: '#/components/schemas/WebAuthnAssertion' }]
                 label: { type: string, description: "What to call it; two phones need telling apart. Defaults to \"Authenticator\"." }
       responses:
         '201':
@@ -2312,7 +2337,20 @@ paths:
         `NACRE_CANONICAL_URL` and nothing else, so that is a deployment with no
         canonical URL — and for a service account and a delegation, as
         everything under `/me/second-factor` is.
+
+        An account that already has a factor proves it in the body, as
+        `POST /me/second-factor` describes.
       tags: [auth]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: { type: string, description: 'From a factor already enrolled, or a recovery code.' }
+                assertion:
+                  allOf: [{ $ref: '#/components/schemas/WebAuthnAssertion' }]
       responses:
         '201':
           description: What to hand `navigator.credentials.create`
@@ -3174,8 +3212,10 @@ paths:
       description: >
         Requires `read` and not `admin`: that the layer you can search is being
         migrated explains why a result set moved, and hiding it from someone who
-        can already read the layer buys nothing. `404` when the layer has never
-        been reindexed.
+        can already read the layer buys nothing. The recall check's `scores` and
+        `unresolved` are the exception: they name the reference set and are
+        given only to somebody who administers the layer. `404` when the layer
+        has never been reindexed.
       responses:
         '200':
           description: The state.
@@ -4005,8 +4045,10 @@ paths:
             about the organization's state rather than about what they can see.
         '403':
           description: >
-            The target holds `platform_admin`. That role administers the
-            installation rather than this organization, so it is not issued,
+            The caller is a connected application resetting the password of the
+            person it acts for — the new one would sign in with no ceiling and
+            outlive the connection — or the target holds `platform_admin`. That
+            role administers the installation rather than this organization, so it is not issued,
             revoked, disabled or reset through an endpoint scoped to one — in
             either direction. `POST /v1/users` has always refused to *set* it
             here for the same reason.
@@ -4060,6 +4102,10 @@ paths:
         Without this an administrator whose colleague lost their password has no
         route that does not go through the database, which is the gap this whole
         surface exists to close.
+
+
+        Every session of that person ends, and every application connected to
+        act as them is disconnected.
 
 
         A disabled account is still resettable on purpose: re-enabling and

@@ -73,6 +73,7 @@ export const panelUri = (view: AdminView): string => `ui://nacre/${view}.html`
 export const ADMIN_CAPABILITIES = {
   tools: { listChanged: false },
   prompts: { listChanged: false },
+  resources: { listChanged: false },
 } as const
 
 /**

@@ -78,7 +78,7 @@ jobs:
       NACRE_TEST_S3_ACCESS_KEY: minioadmin
       NACRE_TEST_S3_SECRET_KEY: minioadmin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # A real object store, and the reason is written in `s3.ts`'s own header:
       # "anything here is verified against a real MinIO before it is believed".
@@ -116,8 +116,8 @@ jobs:
       # No version here: pnpm/action-setup refuses to run when the version is
       # given both as an input and as packageManager in package.json. That
       # field is the single source of truth, and it pins an exact version.
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
@@ -249,6 +249,10 @@ jobs:
       # policy alone.
       - run: pnpm lint:tenant-scope
       - run: pnpm lint:embed-egress
+      - run: pnpm lint:bounded-response
+      - run: pnpm lint:audit-bounds
+      - run: pnpm lint:id-case
+      - run: pnpm lint:reset-tokens
       # Every caller of a model endpoint an operator configured reports a
       # refusal through one function. A bare status is the wrong answer on 401
       # and 403, where the cause is that this client sends no credential and has
@@ -320,8 +324,8 @@ jobs:
     name: sidecars
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: '3.12' }
       - name: Test every sidecar under services/
         run: |
@@ -389,9 +393,9 @@ jobs:
           --health-cmd "pg_isready -U nacre"
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       # The whole workspace, not `--filter admin`: the console's `tsc -b` needs
@@ -517,7 +521,7 @@ jobs:
     name: boundary
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Core must not reference private packages
         run: |
           set -euo pipefail
@@ -543,8 +547,8 @@ jobs:
     name: helm
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: lint (advisory)
         run: helm lint deploy/helm/nacre
@@ -578,6 +582,31 @@ jobs:
             # "0 resource found in 0 file" and exiting 0.
             helm template t deploy/helm/nacre -f "$f" > "/tmp/rendered/$(basename "$f")"
           done
+
+      # The sign-in limits count per client, so the number of proxies the API
+      # trusts has to be the number the chart puts in front of it. At 0 every
+      # person behind `web` is one client.
+      - name: the trusted-proxy count follows what is rendered
+        run: |
+          set -euo pipefail
+          hops() {
+            helm template t deploy/helm/nacre -f deploy/helm/values/example.yaml "$@" \
+              | grep -A1 'name: NACRE_TRUST_PROXY' | grep 'value:' | sort -u | tr -dc '0-9\n'
+          }
+          expect() {
+            want=$1; shift
+            got=$(hops "$@")
+            if [ "$got" != "$want" ]; then
+              echo "::error::NACRE_TRUST_PROXY rendered as '$got' with $*, expected '$want'"
+              exit 1
+            fi
+          }
+          expect 2 --set web.enabled=true --set ingress.enabled=true
+          expect 1 --set web.enabled=true --set ingress.enabled=false
+          expect 1 --set web.enabled=false --set ingress.enabled=true
+          expect 0 --set web.enabled=false --set ingress.enabled=false
+          expect 3 --set limits.trustProxy=3
+          expect 0 --set limits.trustProxy=0
 
       # Against the real API schemas, so a field that does not exist is caught
       # here rather than by `kubectl apply`.
@@ -620,19 +649,19 @@ jobs:
     name: docker
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: nacre (api, mcp, worker) — both architectures
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
           push: false
           platforms: linux/amd64,linux/arm64
       - name: nacre-web (the admin UI) — both architectures
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
@@ -641,7 +670,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
 
       - name: nacre-parser — both architectures
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile.parser
@@ -649,7 +678,7 @@ jobs:
           platforms: linux/arm64,linux/amd64
 
       - name: nacre-embedding-adapter — both architectures
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile.embedding-adapter
@@ -750,7 +779,7 @@ jobs:
       matrix:
         runner: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: configure the environment
         run: |
           cp .env.example .env
@@ -831,7 +860,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The doc's own block, extracted and executed — not a transcription.
       # This job used to spell its steps by hand, and the two drifted the one
       # way nothing could see: CI ran `cp .env.example .env` on a line of its
@@ -882,9 +911,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       # `HttpReranker` is imported from `dist`, so this drives the artifact the

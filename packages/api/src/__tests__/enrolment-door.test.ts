@@ -36,6 +36,8 @@ let enrolled: string[] = []
 let removed = 0
 
 const factors = {
+  // No factor yet, so adding the first one asks for no proof.
+  required: async () => false,
   get available() {
     return true
   },

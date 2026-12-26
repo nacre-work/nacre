@@ -6,7 +6,7 @@ import type { JSONRPCMessage, MessageExtraInfo, Transport } from '@modelcontextp
 import { authenticate, findTenantOverride, Problem, type VerifyOptions } from '@nacre.work/api'
 import { logger } from '@nacre.work/core'
 
-import { buildServer, type Layers, type ToolRunner, type SkillSource } from './factory.js'
+import { buildServer, ToolArgumentError, type Layers, type ToolRunner, type SkillSource } from './factory.js'
 import { PROTOCOL_VERSION } from './results.js'
 
 /**
@@ -182,7 +182,15 @@ export async function serveStdio(options: StdioOptions): Promise<void> {
         // the only thing tying an audit row to one invocation.
         requestId: () => randomUUID(),
         layers: options.layers,
-        tools: options.tools,
+        // The key is asked about again before every call. A connection lasts
+        // as long as its client, and a revoked key has to stop working in it.
+        tools: {
+          call: async (name, args, _auth, requestId) => {
+            const current = await authenticate(`Bearer ${options.serviceKey}`, options.verify, '/stdio', requestId)
+            if (current instanceof Problem) throw new ToolArgumentError('NACRE_SERVICE_KEY no longer verifies.')
+            return options.tools.call(name, args, current, requestId)
+          },
+        },
         ...(options.skills === undefined ? {} : { skills: options.skills }),
         ...(options.serverVersion === undefined ? {} : { serverVersion: options.serverVersion }),
         ...(options.apiOrigin === undefined ? {} : { apiOrigin: options.apiOrigin }),

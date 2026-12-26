@@ -107,12 +107,21 @@ export function ruleSentence(rule: {
 
 /**
  * A URL, or something a mail client would turn into one: a scheme, `www.`, or
- * a dotted name followed by a path. A bare `example.com` is not refused,
+ * a dotted name in any script followed by a port, a path, a query or a
+ * fragment. A bare `example.com` is not refused,
  * because `contract.pdf` is the same shape and over-refusing prose is how a
  * check gets worked around; with no scheme and no path it is the weakest of
  * the three, and the person reads the message before it goes.
  */
-const LINKISH = /\b(?:https?|ftp|mailto|javascript|data|file):|\bwww\.[a-z0-9-]+\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\//iu
+const LINKISH = (() => {
+  const label = String.raw`[\p{L}\p{M}\p{N}-]+`
+  // Starts only where a name starts, so a long dotted run is read once.
+  const host = String.raw`(?<![\p{L}\p{M}\p{N}.-])\.*${label}(?:\.${label})*`
+  // `?` and `#` need something after them: "did you read report.pdf?" is prose.
+  const path = String.raw`${host}\.${label}\.?(?::\d+)?(?:\/|[?#](?=\S))`
+  const port = String.raw`${host}\.\p{L}{2,}\.?:\d`
+  return new RegExp(String.raw`\b(?:https?|ftp|mailto|javascript|data|file):|\bwww\.${label}\.|${path}|${port}`, 'iu')
+})()
 
 /**
  * A subject and a body, or the sentence saying why not.
@@ -155,7 +164,7 @@ export function notificationText(
  */
 export function plainName(value: string): string {
   // eslint-disable-next-line no-control-regex -- control characters are what is being removed
-  const line = value.replace(/[\u0000-\u001f\u007f]+/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 80)
+  const line = value.replace(/[\u0000-\u001f\u007f-\u009f]+/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 80)
   return LINKISH.test(line) ? line.replace(/([.:/@])/gu, '$1 ').replace(/\s+/gu, ' ').trim() : line
 }
 

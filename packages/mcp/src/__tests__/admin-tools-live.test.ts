@@ -125,6 +125,10 @@ when('the administrative tools, against a real database', () => {
     await pool?.end()
   })
 
+  it('get_group says when its grants are not all of them', async () => {
+    expect(await call('get_group', { group: 'readers' })).toMatchObject({ more_grants: false })
+  })
+
   it('effective_access answers by the resolver: a group grant, a deny beneath it, and the grants that decide it', async () => {
     const result = await call('effective_access', { person: 'Reader@AT.test' })
     expect(result.principal).toMatchObject({ id: READER, name: 'reader@at.test', role: 'member' })

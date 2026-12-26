@@ -136,6 +136,14 @@ const WHAT_SEARCH_DOES =
  */
 export const CATALOG_SAMPLE = 12
 
+/** The most of a layer's name or description the catalog quotes. */
+export const CATALOG_TEXT = 200
+
+function oneLine(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > CATALOG_TEXT ? `${flat.slice(0, CATALOG_TEXT)}…` : flat
+}
+
 export function searchDescription(
   layers: readonly Layer[],
   options: { readonly more: boolean } = { more: false },
@@ -154,7 +162,10 @@ export function searchDescription(
   const catalog = layers
     .slice(0, CATALOG_SAMPLE)
     .map((l) => {
-      const about = [l.name.trim().toLowerCase() === l.slug.toLowerCase() ? '' : l.name.trim(), l.description.trim()]
+      // Cut and on one line: somebody who may create a layer writes these, and
+      // they are read by every other caller's model as part of the tool.
+      const name = oneLine(l.name)
+      const about = [name.toLowerCase() === l.slug.toLowerCase() ? '' : name, oneLine(l.description)]
         .filter((part) => part !== '')
         .join(': ')
       return `${l.slug}${about === '' ? '' : ` — ${about}`} (${String(l.documentCount)} docs)`

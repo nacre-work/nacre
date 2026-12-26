@@ -62,6 +62,13 @@ export function mcpExamples(e: Endpoints): HTMLElement[] {
   ]
 }
 
+/**
+ * A layer's slug goes into commands somebody pastes into a shell, and the API
+ * accepts any string as one. Anything but a plain slug keeps the example name.
+ */
+export const exampleSlug = (slug: string | undefined): string =>
+  slug !== undefined && /^[a-z0-9][a-z0-9_-]*$/.test(slug) ? slug : 'handbook'
+
 /** Requests against the REST API, which need a service account key — an administrator's to mint. */
 export function apiExamples(e: Endpoints, layer: string): HTMLElement[] {
   const auth = '  -H "Authorization: Bearer $NACRE_TOKEN"'
@@ -124,7 +131,7 @@ export function connectPanel(administers: Promise<boolean>): HTMLElement {
     let layer = 'handbook'
     if (admin) {
       try {
-        layer = (await client().layers.list())[0]?.slug ?? layer
+        layer = exampleSlug((await client().layers.list())[0]?.slug)
       } catch {
         // The example keeps a layer name of its own; it is an example.
       }

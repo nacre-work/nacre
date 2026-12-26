@@ -107,6 +107,7 @@ function ports(
   const finished: string[] = []
   const errored: string[] = []
   const order: string[] = []
+  const deferred: string[] = []
 
   const impl: RecallPorts = {
     due: async () => targets,
@@ -133,11 +134,14 @@ function ports(
       order.push('fail')
       failed.push(`${t.layerId}:${reason}`)
     },
+    defer: async (t) => {
+      deferred.push(t.layerId)
+    },
     onChecked: () => {},
     onError: (t) => errored.push(t.layerId),
   }
 
-  return { impl, recorded, failed, finished, errored, order }
+  return { impl, recorded, failed, finished, errored, order, deferred }
 }
 
 const target = (layerId: string, queries: ReferenceQuery[]): RecallTarget => ({
@@ -207,6 +211,8 @@ describe('recallOnce', () => {
     expect(p.recorded).toEqual([])
     expect(p.failed).toEqual([])
     expect(p.finished).toEqual([])
+    // And the attempt is noted, or the same layer heads every batch.
+    expect(p.deferred).toEqual(['l1'])
   })
 
   it('refuses a short embedding rather than scoring against shifted queries', async () => {

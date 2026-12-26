@@ -1,6 +1,12 @@
 import {
   admitEmbeddingEndpoint,
+  boundAuditEvent,
+  boundedJson,
+  documentNameProblem,
+  canonicalId,
   egressFetch,
+  embeddingResponseLimit,
+  includesId,
   endpointOrigin,
   type AddressResolver,
   buildFilter,
@@ -192,8 +198,9 @@ export class PostgresDocuments implements Documents {
    * would do for tenancy; only the third does anything about permissions
    * inside a tenant, and it is the one that was missing.
    */
-  async read(auth: AuthContext, documentId: string): Promise<DocumentView | undefined> {
+  async read(auth: AuthContext, requested: string): Promise<DocumentView | undefined> {
     const orgId = auth.orgId
+    const documentId = canonicalId(requested)
     // A malformed id must not reach Postgres as a cast error — an error
     // distinguishable from "not found" is an oracle for the id format.
     if (!/^[0-9a-f-]{36}$/i.test(documentId)) return undefined
@@ -244,9 +251,9 @@ export class PostgresDocuments implements Documents {
         // document has to sit in a layer the plan reached, or be named
         // explicitly by a document-scoped grant — and not be denied by one.
         if (plan.kind === 'scoped') {
-          if (plan.deniedDocs.includes(documentId)) return undefined
+          if (includesId(plan.deniedDocs, documentId)) return undefined
           const reachable =
-            plan.layers.includes(row.layer_id) || plan.extraDocs.includes(documentId)
+            plan.layers.includes(row.layer_id) || includesId(plan.extraDocs, documentId)
           if (!reachable) return undefined
         }
 
@@ -363,7 +370,8 @@ export class PostgresDocuments implements Documents {
    * way round: an operator whose retry answered `404` would go looking for a
    * document that is sitting in front of them.
    */
-  async retry(auth: AuthContext, documentId: string): Promise<RetryOutcome> {
+  async retry(auth: AuthContext, requested: string): Promise<RetryOutcome> {
+    const documentId = canonicalId(requested)
     if (!/^[0-9a-f-]{36}$/i.test(documentId)) return 'unreachable'
 
     return withOrg(
@@ -387,8 +395,8 @@ export class PostgresDocuments implements Documents {
         if (!withinDelegation(auth, layerId, 'write')) return 'unreachable'
 
         if (plan.kind === 'scoped') {
-          if (plan.deniedDocs.includes(documentId)) return 'unreachable'
-          if (!plan.layers.includes(layerId) && !plan.extraDocs.includes(documentId)) {
+          if (includesId(plan.deniedDocs, documentId)) return 'unreachable'
+          if (!plan.layers.includes(layerId) && !includesId(plan.extraDocs, documentId)) {
             return 'unreachable'
           }
         }
@@ -413,9 +421,10 @@ export class PostgresDocuments implements Documents {
 
   async updateMetadata(
     auth: AuthContext,
-    documentId: string,
+    requested: string,
     metadata: Metadata,
   ): Promise<boolean> {
+    const documentId = canonicalId(requested)
     if (!/^[0-9a-f-]{36}$/i.test(documentId)) return false
 
     return withOrg(
@@ -447,8 +456,8 @@ export class PostgresDocuments implements Documents {
           // deniedDocs first, as on the delete path: a deny beats an allow at
           // any depth, and checking only `layers` would let a document inside
           // an allowed layer be retagged despite an explicit deny on it.
-          if (plan.deniedDocs.includes(documentId)) return false
-          if (!plan.layers.includes(layerId) && !plan.extraDocs.includes(documentId)) return false
+          if (includesId(plan.deniedDocs, documentId)) return false
+          if (!plan.layers.includes(layerId) && !includesId(plan.extraDocs, documentId)) return false
         }
 
         await client.query(
@@ -1005,7 +1014,8 @@ export class NacreSearchService implements SearchService {
 export class PostgresAudit implements AuditWriter {
   constructor(private readonly pool: Pool, private readonly role?: string) {}
 
-  async write(event: AuditEvent): Promise<void> {
+  async write(given: AuditEvent): Promise<void> {
+    const event = boundAuditEvent(given)
     const [actorType, actorId] = event.actor.split(':')
     await withOrg(
       this.pool,
@@ -1151,7 +1161,10 @@ export class HttpEmbedder implements Embedder {
       throw modelEndpointRefused('embedding', at, response.status, await endpointReason(response))
     }
 
-    const body = (await response.json()) as { data?: { embedding?: unknown }[] }
+    const body = (await boundedJson(
+      response,
+      embeddingResponseLimit(texts.length, this.dimensions),
+    )) as { data?: { embedding?: unknown }[] }
     return (body.data ?? []).map((d) => d.embedding)
   }
 }
@@ -1214,7 +1227,7 @@ export class NacreIngest implements Ingest {
     client: import('pg').PoolClient,
     auth: AuthContext,
     layerSlug: string,
-  ): Promise<string | undefined> {
+  ): Promise<{ readonly id: string; readonly denied: readonly string[] } | undefined> {
     const principals = await principalsFor(client, auth, this.deps.principalsCache)
     const grants = await loadGrants(client, auth.orgId, principals)
     const tree = await loadScopeTree(
@@ -1255,8 +1268,8 @@ export class NacreIngest implements Ingest {
 
     // A layer that exists but is not writable and a layer that does not exist
     // return the same thing, so the caller cannot tell them apart.
-    if (plan.kind === 'all') return id
-    return plan.layers.includes(id) ? id : undefined
+    if (plan.kind === 'all') return { id, denied: [] }
+    return plan.layers.includes(id) ? { id, denied: plan.deniedDocs } : undefined
   }
 
   /**
@@ -1278,8 +1291,27 @@ export class NacreIngest implements Ingest {
       this.pool,
       auth.orgId,
       async (client) => {
-        const layerId = await this.writableLayer(client, auth, request.layer)
-        if (layerId === undefined) return undefined
+        const writable = await this.writableLayer(client, auth, request.layer)
+        if (writable === undefined) return undefined
+        const layerId = writable.id
+
+        // Here as well as where a ticket is minted, because every other way in
+        // — JSON, multipart, the MCP tool — arrives at this function.
+        const nameProblem = documentNameProblem(request.externalId, request.title)
+        if (nameProblem !== undefined) return { refused: true, status: 400, reason: nameProblem }
+
+        // Ingest is an update when the `external_id` is taken, so a deny on
+        // that document applies here as it does to delete, retry and the
+        // metadata patch. Asked before anything is stored, and of a deleted row
+        // too, which this upsert would bring back. The refusal is the layer's
+        // own: a denied document and one that does not exist look alike.
+        if (writable.denied.length > 0) {
+          const { rows: existing } = await client.query<{ id: string }>(
+            'SELECT id FROM documents WHERE org_id = $1 AND layer_id = $2 AND external_id = $3',
+            [auth.orgId, layerId, request.externalId],
+          )
+          if (existing[0] !== undefined && includesId(writable.denied, existing[0].id)) return undefined
+        }
 
         const inline = request.content !== undefined
         const binary = request.bytes !== undefined
@@ -1477,7 +1509,8 @@ export class NacreIngest implements Ingest {
     )
   }
 
-  async remove(auth: AuthContext, documentId: string): Promise<boolean> {
+  async remove(auth: AuthContext, requested: string): Promise<boolean> {
+    const documentId = canonicalId(requested)
     if (!/^[0-9a-f-]{36}$/i.test(documentId)) return false
 
     return withOrg(
@@ -1528,8 +1561,8 @@ export class NacreIngest implements Ingest {
           // deny on it. The read path already honoured this — buildFilter emits
           // must_not from the same list — so this was the write path drifting
           // away from the read path rather than a rule nobody had implemented.
-          if (plan.deniedDocs.includes(documentId)) return false
-          if (!plan.layers.includes(layerId) && !plan.extraDocs.includes(documentId)) return false
+          if (includesId(plan.deniedDocs, documentId)) return false
+          if (!plan.layers.includes(layerId) && !includesId(plan.extraDocs, documentId)) return false
         }
 
         // The index first, then the row — the reverse of ingest, and the order
@@ -1580,8 +1613,9 @@ export class PostgresJobs implements Jobs {
     private readonly principalsCache?: PrincipalsCache,
   ) {}
 
-  async read(auth: AuthContext, jobId: string): Promise<Job | undefined> {
+  async read(auth: AuthContext, requested: string): Promise<Job | undefined> {
     const orgId = auth.orgId
+    const jobId = canonicalId(requested)
     if (!/^[0-9a-f-]{36}$/i.test(jobId)) return undefined
 
     return withOrg(
@@ -1636,8 +1670,8 @@ export class PostgresJobs implements Jobs {
           if (!withinDelegation(auth, row.layer_id, permission)) return false
           if (plan.kind === 'none') return false
           if (plan.kind === 'all') return true
-          if (plan.deniedDocs.includes(jobId)) return false
-          return plan.layers.includes(row.layer_id) || plan.extraDocs.includes(jobId)
+          if (includesId(plan.deniedDocs, jobId)) return false
+          return plan.layers.includes(row.layer_id) || includesId(plan.extraDocs, jobId)
         }
         if (!reaches(readable, 'read') && !reaches(writable, 'write')) return undefined
 
@@ -2356,31 +2390,37 @@ export class PostgresEmbeddingProviders implements EmbeddingProviders {
     if (!this.tenantProviders) return { kind: 'denied' }
     if (!administers(auth)) return { kind: 'denied' }
 
+    // The egress guard, before the row is written. The worker POSTs every
+    // chunk of every document in a layer to this endpoint, so an
+    // unconstrained one is an exfiltration channel: an org_admin could name
+    // the cloud metadata address or an internal service and read the reply
+    // back as document text. The trusted internal embedders are the
+    // installation's own — the global (NULL-org) provider rows `init`
+    // seeds from `NACRE_DEFAULT_EMBEDDING_ENDPOINT` — and `org_isolation`
+    // lets a tenant read those and only those. Anything else must be a
+    // public https address. See `admitEmbeddingEndpoint`.
+    //
+    // Outside the transaction below: resolving a name waits on somebody
+    // else's DNS server, which must not be holding a database connection.
+    const globals = await withOrg(
+      this.pool,
+      auth.orgId,
+      async (client) =>
+        (await client.query<{ endpoint: string }>(`SELECT endpoint FROM embedding_providers WHERE org_id IS NULL`))
+          .rows,
+      this.role === undefined ? {} : { role: this.role },
+    )
+    const allowed = [
+      ...this.allowedHosts,
+      ...globals.map((g) => endpointOrigin(g.endpoint)).filter((o): o is string => o !== undefined),
+    ]
+    const verdict = await admitEmbeddingEndpoint(input.endpoint, allowed, this.resolver)
+    if (verdict !== 'ok') return { kind: 'refused', reason: verdict.refused }
+
     return withOrg(
       this.pool,
       auth.orgId,
       async (client) => {
-        // The egress guard, before the row is written. The worker POSTs every
-        // chunk of every document in a layer to this endpoint, so an
-        // unconstrained one is an exfiltration channel: an org_admin could name
-        // the cloud metadata address or an internal service and read the reply
-        // back as document text. The trusted internal embedders are the
-        // installation's own — the global (NULL-org) provider rows `init`
-        // seeds from `NACRE_DEFAULT_EMBEDDING_ENDPOINT` — and `org_isolation`
-        // lets a tenant read those and only those. Anything else must be a
-        // public https address. See `admitEmbeddingEndpoint`.
-        const { rows: globals } = await client.query<{ endpoint: string }>(
-          `SELECT endpoint FROM embedding_providers WHERE org_id IS NULL`,
-        )
-        const allowed = [
-          ...this.allowedHosts,
-          ...globals
-            .map((g) => endpointOrigin(g.endpoint))
-            .filter((o): o is string => o !== undefined),
-        ]
-        const verdict = await admitEmbeddingEndpoint(input.endpoint, allowed, this.resolver)
-        if (verdict !== 'ok') return { kind: 'refused', reason: verdict.refused }
-
         // `auth.orgId` and never NULL, so a tenant cannot write the global
         // default. The restrictive policy refuses it anyway — this is the
         // application saying the same thing, because a statement that relies
@@ -2516,10 +2556,9 @@ export class PostgresWorkspaces implements Workspaces {
         // forever. Found by a test that walked the listing one item at a time.
         const after = page?.after
         const seek = after === undefined ? '' : ' AND (w.created_at, w.id) > ($2::timestamptz, $3::uuid)'
-        // One extra, because the filter below removes rows the caller may not
-        // reach: without it a page whose last row is filtered out would report
-        // itself as the end of the collection.
-        const cap = page === undefined ? '' : ` LIMIT ${page.limit + 1}`
+        // No LIMIT: the filter below removes rows the caller may not reach,
+        // and a cursor taken from a removed row would hand its id to them.
+        // Workspaces are few — an administrator creates each one.
 
         const { rows } = await client.query<{
           id: string
@@ -2535,7 +2574,7 @@ export class PostgresWorkspaces implements Workspaces {
                     WHERE l.workspace_id = w.id AND l.deleted_at IS NULL) AS layer_ids
              FROM workspaces w
             WHERE w.org_id = $1 AND w.deleted_at IS NULL${seek}
-            ORDER BY w.created_at, w.id${cap}`,
+            ORDER BY w.created_at, w.id`,
           after === undefined ? [auth.orgId] : [auth.orgId, after.createdAt, after.id],
         )
 
@@ -2609,9 +2648,8 @@ export class PostgresWorkspaces implements Workspaces {
           return (['read', 'write', 'admin'] as const).filter((p) => held.has(p))
         }
 
-        const fetched = page === undefined ? rows : rows.slice(0, page.limit)
-        const items = reachable
-          .filter((w) => fetched.some((f) => f.id === w.id))
+        const shown = page === undefined ? reachable : reachable.slice(0, page.limit)
+        const items = shown
           .map((w) => ({
             id: w.id,
             slug: w.slug,
@@ -2621,17 +2659,10 @@ export class PostgresWorkspaces implements Workspaces {
             permissions: permissionsOn(w),
           }))
 
-        // From the last row **fetched**, not the last returned — the same rule
-        // the grant listing follows and for the same reason: the filter above
-        // removes rows the caller may not reach, and a cursor taken from a
-        // survivor would skip everything the filter dropped after it.
-        //
-        // Which makes a short page normal here rather than a signal, and
-        // `next_cursor` the only thing that says whether more exist.
-        const lastFetched = fetched[fetched.length - 1]
+        const last = shown[shown.length - 1]
         const nextCursor =
-          page !== undefined && rows.length > page.limit && lastFetched !== undefined
-            ? encodeCursor({ createdAt: lastFetched.created_at_text, id: lastFetched.id })
+          reachable.length > shown.length && last !== undefined
+            ? encodeCursor({ createdAt: last.created_at_text, id: last.id })
             : null
 
         return { items, nextCursor }
@@ -2793,10 +2824,9 @@ export class PostgresGrants implements Grants {
    * filtered afterwards. That makes `items.length < limit` normal rather than a
    * signal, and `next_cursor` the only thing that says whether more exist.
    *
-   * The cursor comes from the last row **fetched**, not the last returned.
-   * Deriving it from the last returned row would skip everything the filter
-   * removed after it, which is a page of grants silently missing from an
-   * administrator's view of who can reach what.
+   * Rows are read in batches until a page of *visible* ones is full, and the
+   * cursor comes from the last row returned: one taken from a filtered row
+   * would hand its id to somebody who may not see it.
    */
   async list(auth: AuthContext, page?: Page, filter?: GrantFilter): Promise<PageResult<GrantRecord>> {
     return withOrg(
@@ -2812,20 +2842,16 @@ export class PostgresGrants implements Grants {
           params.push(value)
           return `$${params.length}`
         }
-        const after = page?.after
-        const seek =
-          after === undefined
-            ? ''
-            : ` AND (created_at, id) > (${bind(after.createdAt)}::timestamptz, ${bind(after.id)}::uuid)`
         const narrowed = [
           filter?.principalType === undefined ? '' : ` AND principal_type = ${bind(filter.principalType)}`,
           filter?.principalId === undefined ? '' : ` AND principal_id = ${bind(filter.principalId)}::uuid`,
           filter?.scopeType === undefined ? '' : ` AND scope_type = ${bind(filter.scopeType)}`,
           filter?.scopeId === undefined ? '' : ` AND scope_id = ${bind(filter.scopeId)}::uuid`,
         ].join('')
-        const cap = page === undefined ? '' : ` LIMIT ${page.limit}`
+        const batch = page === undefined ? undefined : Math.max(page.limit + 1, 500)
+        const cap = batch === undefined ? '' : ` LIMIT ${batch}`
 
-        const { rows } = await client.query<{
+        interface Row {
           id: string
           principal_type: string
           principal_id: string
@@ -2836,29 +2862,45 @@ export class PostgresGrants implements Grants {
           source: string
           created_at: Date
           created_at_text: string
-        }>(
-          `SELECT id, principal_type, principal_id, scope_type, scope_id, permission, effect, source,
-                  created_at, created_at::text AS created_at_text
-             FROM grants WHERE org_id = $1${seek}${narrowed} ORDER BY created_at, id${cap}`,
-          params,
-        )
+        }
 
-        const inNarrowing = await narrowingAdmits(
-          client,
-          auth,
-          rows.map((r) => ({ type: r.scope_type, id: r.scope_id })),
-          'admin',
-        )
-        const visible = rows
-          .filter(
+        const visible: Row[] = []
+        let after = page?.after
+        for (;;) {
+          const seek =
+            after === undefined
+              ? ''
+              : ` AND (created_at, id) > ($${params.length + 1}::timestamptz, $${params.length + 2}::uuid)`
+          const { rows } = await client.query<Row>(
+            `SELECT id, principal_type, principal_id, scope_type, scope_id, permission, effect, source,
+                    created_at, created_at::text AS created_at_text
+               FROM grants WHERE org_id = $1${seek}${narrowed} ORDER BY created_at, id${cap}`,
+            after === undefined ? params : [...params, after.createdAt, after.id],
+          )
+
+          const inNarrowing = await narrowingAdmits(
+            client,
+            auth,
+            rows.map((r) => ({ type: r.scope_type, id: r.scope_id })),
+            'admin',
+          )
+          visible.push(...rows.filter(
             (r) =>
               referenceAllows(
                 context,
                 { type: r.scope_type as 'workspace' | 'layer' | 'document', id: r.scope_id },
                 'admin',
               ) && inNarrowing({ type: r.scope_type, id: r.scope_id }),
-          )
-          .map((r) => ({
+          ))
+
+          const lastRow = rows[rows.length - 1]
+          if (page === undefined || batch === undefined || rows.length < batch || lastRow === undefined) break
+          if (visible.length > page.limit) break
+          after = { createdAt: lastRow.created_at_text, id: lastRow.id }
+        }
+
+        const shown = page === undefined ? visible : visible.slice(0, page.limit)
+        const items = shown.map((r) => ({
             id: r.id,
             principalType: r.principal_type as GrantRecord['principalType'],
             principalId: r.principal_id,
@@ -2869,17 +2911,13 @@ export class PostgresGrants implements Grants {
             source: r.source,
           }))
 
-        // From the last row fetched rather than the last returned. The filter
-        // above removes rows the caller may not administer, and taking the
-        // cursor from a survivor would skip every row the filter dropped after
-        // it — a page of grants silently missing from an administrator's view.
-        const lastFetched = rows[rows.length - 1]
+        const last = shown[shown.length - 1]
         const nextCursor =
-          page !== undefined && rows.length >= page.limit && lastFetched !== undefined
-            ? encodeCursor({ createdAt: lastFetched.created_at_text, id: lastFetched.id })
+          visible.length > shown.length && last !== undefined
+            ? encodeCursor({ createdAt: last.created_at_text, id: last.id })
             : null
 
-        return { items: visible, nextCursor }
+        return { items, nextCursor }
       },
       this.scope,
     )
@@ -3177,13 +3215,16 @@ export class PostgresAuditReader implements AuditReader {
       )
     }
     if (query.documentId !== undefined) {
-      const id = bind(query.documentId)
+      const id = bind(canonicalId(query.documentId))
       where.push(`(target->>'document_id' = ${id} OR target->'returned_docs' ? ${id})`)
     }
     if (query.client !== undefined) where.push(`client = ${bind(query.client)}`)
     if (query.surface !== undefined) where.push(`surface = ${bind(query.surface)}`)
     if (query.administrativeOnly === true) {
       where.push(`action <> ALL(${bind(PostgresAuditReader.DOCUMENT_ACCESS)}::text[])`)
+      // A request that failed is recorded under its path, and a path under
+      // these names the document or the job it was about.
+      where.push(`action NOT LIKE ALL(ARRAY['/v1/documents%', '/v1/search%', '/v1/jobs%', '/v1/uploads%'])`)
     }
     return where
   }
@@ -3556,7 +3597,8 @@ export class PostgresReindex implements Reindex {
         // being migrated is not an administrative fact — it explains why a
         // result set moved — and hiding it from someone who can already read
         // the layer buys nothing.
-        const plan = activeResolver().resolve(await contextFor(client, auth, this.principalsCache), 'read')
+        const context = await contextFor(client, auth, this.principalsCache)
+        const plan = activeResolver().resolve(context, 'read')
         if (plan.kind === 'none') return undefined
         // Inside the narrowing too: a reindex's state is a fact about M. T43.
         if (!withinDelegation(auth, layerId, 'read')) return undefined
@@ -3581,7 +3623,16 @@ export class PostgresReindex implements Reindex {
         // worker never writes one — the number is derived, so there is nothing
         // to go stale between batches.
         const left = await this.remaining(client, auth.orgId, layerId, state.shadowVector)
-        return this.statusOf(layerId, layer.vector_name, state, left)
+        const status = this.statusOf(layerId, layer.vector_name, state, left)
+        // The scores name reference queries and `unresolved` names external
+        // ids from the set, which is `admin`'s to read.
+        const administersLayer =
+          referenceAllows(context, { type: 'layer', id: layerId }, 'admin') &&
+          withinDelegation(auth, layerId, 'admin')
+        if (administersLayer || status.check === null) return status
+        const check = { ...status.check, scores: [] }
+        delete (check as { unresolved?: unknown }).unresolved
+        return { ...status, check }
       },
       this.scope,
     )

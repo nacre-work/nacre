@@ -10,7 +10,7 @@
  */
 
 import { hashCode, whileAuthenticating, withOrg, type OrgRole } from '@nacre.work/core'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 
 import { administers, administersTenants } from './auth.js'
 import type { AuthContext, Delegations } from './auth.js'
@@ -248,8 +248,17 @@ export interface OAuthConsents {
 }
 
 export interface OAuthRefreshTokens {
-  /** Issue one against a connection, in the family a rotation continues. */
-  issue(orgId: string, consentId: string, token: string, family: string | undefined, expiresAt: Date): Promise<string>
+  /**
+   * Issue one against a connection, answering its family — or `undefined` where
+   * the connection has been ended, and nothing was written.
+   */
+  issue(
+    orgId: string,
+    consentId: string,
+    token: string,
+    family: string | undefined,
+    expiresAt: Date,
+  ): Promise<string | undefined>
   /**
    * Spend one and say what it was for, or refuse.
    *
@@ -265,6 +274,8 @@ export interface OAuthRefreshTokens {
    */
   rotate(
     token: string,
+    /** Written in the same transaction as the spend, in the same family. */
+    successor: { readonly token: string; readonly expiresAt: Date },
   ): Promise<(MintRequest & { readonly consentId: string; readonly family: string }) | 'suspended' | undefined>
 }
 
@@ -470,6 +481,12 @@ export class PostgresOAuthAuthorizations implements OAuthAuthorizations {
             WHERE a.code_hash = $1
               AND a.consumed_at IS NULL
               AND a.expires_at > now()
+              -- A connection ended between the consent and the exchange. Ending
+              -- it consumes its codes; this is what holds for one that was
+              -- approved a moment after.
+              AND (a.consent_id IS NULL OR EXISTS (
+                    SELECT 1 FROM oauth_consents c
+                     WHERE c.id = a.consent_id AND c.org_id = a.org_id AND c.revoked_at IS NULL))
           RETURNING a.org_id, a.acts_as, a.service_account_id, a.approved_by, a.client_id,
                     a.redirect_uri, a.code_challenge, a.resource, a.consent_id,
                     (SELECT c.surface FROM oauth_consents c
@@ -508,6 +525,94 @@ export class PostgresOAuthAuthorizations implements OAuthAuthorizations {
       this.role === undefined ? {} : { role: this.role },
     )
   }
+}
+
+/**
+ * What ends with a connection, in the transaction that revoked it.
+ *
+ * The refresh tokens, because leaving them is the difference between a
+ * connection that says ended and one that *is*: the application renews on its
+ * own schedule. Deleted rather than marked — there is nothing to investigate
+ * later about a credential whose whole purpose was to be exchanged, and a row
+ * kept is a hash kept. Any authorization code still pending for it, which would
+ * otherwise be exchanged for a new token within its ninety seconds. And what it
+ * proposed on the administrative surface: a proposal can only be applied while
+ * its connection is unrevoked, but approving the same application again
+ * un-revokes the *same row*, so a change proposed in the last ten minutes of
+ * the old connection would come back to life with the new one. Each is recorded
+ * as cancelled, by whoever ended the connection.
+ */
+async function endConnections(
+  client: PoolClient,
+  orgId: string,
+  ids: readonly string[],
+  actor: { readonly type: string; readonly id: string },
+  surface: 'api' | 'mcp-admin',
+): Promise<void> {
+  await client.query('DELETE FROM oauth_refresh_tokens WHERE org_id = $1 AND consent_id = ANY($2::uuid[])', [orgId, ids])
+  await client.query(
+    `UPDATE oauth_authorizations SET consumed_at = now()
+      WHERE org_id = $1 AND consent_id = ANY($2::uuid[]) AND consumed_at IS NULL`,
+    [orgId, ids],
+  )
+  await client.query(
+    `WITH ended AS (
+       UPDATE admin_proposals
+          SET status = 'cancelled', decided_at = now(), error = 'the connection was revoked'
+        WHERE org_id = $1 AND consent_id = ANY($2::uuid[]) AND status = 'open'
+        RETURNING id, tool, module, consent_id
+     )
+     INSERT INTO audit_events (org_id, actor_type, actor_id, actor_label, action, surface, client, target, result, detail)
+     SELECT $1, $3, $4, $5, $6, $7, 'connection:' || consent_id,
+            jsonb_strip_nulls(jsonb_build_object('proposal', id, 'tool', tool, 'module', module)),
+            'allow', jsonb_build_object('reason', 'the connection was revoked')
+       FROM ended`,
+    [orgId, ids, actor.type, actor.id, `${actor.type}:${actor.id}`, CANCELLED_BY_REVOCATION.action, surface],
+  )
+}
+
+/**
+ * End every connection that acts **as** one person, because their password was
+ * changed, reset or recovered.
+ *
+ * A delegation is that person's authority held by an application, and it renews
+ * without them. Whoever knew the old password could have approved one, so a
+ * change that ends every session and leaves the delegations running has not
+ * shut anybody out.
+ *
+ * Connections that act as a service account stay: they are the organization's
+ * agent rather than the person, and ending them on a password change would stop
+ * production integrations the person merely set up. Disabling an account does
+ * not come here either — it *suspends* delegations, reversibly.
+ *
+ * Codes not yet exchanged go too, whichever kind: each one is a refresh token
+ * that does not exist yet.
+ */
+export async function endDelegatedConnections(
+  client: PoolClient,
+  orgId: string,
+  userId: string,
+  actor: { readonly type: string; readonly id: string },
+): Promise<void> {
+  const { rows } = await client.query<{ id: string }>(
+    `WITH ended AS (
+       UPDATE oauth_consents SET revoked_at = now()
+        WHERE org_id = $1 AND approved_by = $2 AND acts_as = 'user' AND revoked_at IS NULL
+        RETURNING id
+     ), recorded AS (
+       INSERT INTO audit_events (org_id, actor_type, actor_id, actor_label, action, surface, target, result, detail)
+       SELECT $1, $3, $4, $5, 'oauth.revoke', 'api', jsonb_build_object('connection_id', id),
+              'allow', jsonb_build_object('reason', 'the password of the person it acts as was changed')
+         FROM ended
+     )
+     SELECT id FROM ended`,
+    [orgId, userId, actor.type, actor.id, `${actor.type}:${actor.id}`],
+  )
+  await client.query(
+    'UPDATE oauth_authorizations SET consumed_at = now() WHERE org_id = $1 AND approved_by = $2 AND consumed_at IS NULL',
+    [orgId, userId],
+  )
+  if (rows.length > 0) await endConnections(client, orgId, rows.map((r) => r.id), actor, 'api')
 }
 
 export class PostgresOAuthConsents implements OAuthConsents {
@@ -697,49 +802,29 @@ export class PostgresOAuthConsents implements OAuthConsents {
         )
         if (rows.length === 0) return false
 
-        // The refresh tokens go with it, in the same transaction. Leaving them
-        // is the difference between a connection that says ended and one that
-        // *is*: the application renews on its own schedule, and a token that
-        // still works is a connection that has not ended.
-        //
-        // Deleted rather than marked. There is nothing to investigate later
-        // about a credential whose whole purpose was to be exchanged, and a row
-        // kept is a hash kept.
-        await client.query('DELETE FROM oauth_refresh_tokens WHERE org_id = $1 AND consent_id = $2', [auth.orgId, id])
-
-        // And what it proposed on the administrative surface ends too, in the
-        // same transaction. A proposal can only be applied while its
-        // connection is unrevoked, but approving the same application again
-        // un-revokes the *same row* — so without this, a change proposed in
-        // the last ten minutes of the old connection would come back to life
-        // with the new one. Each is recorded as cancelled, by whoever revoked.
-        await client.query(
-          `WITH ended AS (
-             UPDATE admin_proposals
-                SET status = 'cancelled', decided_at = now(), error = 'the connection was revoked'
-              WHERE org_id = $1 AND consent_id = $2 AND status = 'open'
-              RETURNING id, tool, module
-           )
-           INSERT INTO audit_events (org_id, actor_type, actor_id, actor_label, action, surface, client, target, result, detail)
-           SELECT $1, $3, $4, $5, $6, $7, 'connection:' || $2,
-                  jsonb_strip_nulls(jsonb_build_object('proposal', id, 'tool', tool, 'module', module)),
-                  'allow', jsonb_build_object('reason', 'the connection was revoked')
-             FROM ended`,
-          [
-            auth.orgId,
-            id,
-            auth.principal.type,
-            auth.principal.id,
-            `${auth.principal.type}:${auth.principal.id}`,
-            CANCELLED_BY_REVOCATION.action,
-            surface,
-          ],
-        )
+        await endConnections(client, auth.orgId, [id], auth.principal, surface)
         return true
       },
       this.role === undefined ? {} : { role: this.role },
     )
   }
+}
+
+async function insertRefreshToken(
+  client: PoolClient,
+  orgId: string,
+  consentId: string,
+  token: string,
+  family: string | undefined,
+  expiresAt: Date,
+): Promise<string> {
+  const { rows } = await client.query<{ family_id: string }>(
+    `INSERT INTO oauth_refresh_tokens (org_id, consent_id, token_hash, family_id, expires_at)
+     VALUES ($1,$2,$3,COALESCE($4::uuid, gen_random_uuid()),$5)
+     RETURNING family_id`,
+    [orgId, consentId, hashCode(token), family ?? null, expiresAt],
+  )
+  return (rows[0] as { family_id: string }).family_id
 }
 
 export class PostgresOAuthRefreshTokens implements OAuthRefreshTokens {
@@ -754,18 +839,20 @@ export class PostgresOAuthRefreshTokens implements OAuthRefreshTokens {
     token: string,
     family: string | undefined,
     expiresAt: Date,
-  ): Promise<string> {
+  ): Promise<string | undefined> {
     return withOrg(
       this.pool,
       orgId,
       async (client) => {
-        const { rows } = await client.query<{ family_id: string }>(
-          `INSERT INTO oauth_refresh_tokens (org_id, consent_id, token_hash, family_id, expires_at)
-           VALUES ($1,$2,$3,COALESCE($4::uuid, gen_random_uuid()),$5)
-           RETURNING family_id`,
-          [orgId, consentId, hashCode(token), family ?? null, expiresAt],
+        // Behind the connection's row lock, so this and an end of the
+        // connection are ordered: either the end comes second and deletes the
+        // row written here, or it came first and nothing is written.
+        const { rows: live } = await client.query(
+          'SELECT 1 FROM oauth_consents WHERE org_id = $1 AND id = $2 AND revoked_at IS NULL FOR NO KEY UPDATE',
+          [orgId, consentId],
         )
-        return (rows[0] as { family_id: string }).family_id
+        if (live.length === 0) return undefined
+        return insertRefreshToken(client, orgId, consentId, token, family, expiresAt)
       },
       this.role === undefined ? {} : { role: this.role },
     )
@@ -773,6 +860,7 @@ export class PostgresOAuthRefreshTokens implements OAuthRefreshTokens {
 
   async rotate(
     token: string,
+    successor: { readonly token: string; readonly expiresAt: Date },
   ): Promise<(MintRequest & { readonly consentId: string; readonly family: string }) | 'suspended' | undefined> {
     // The same split as an authorization code, and for the same reason: the
     // endpoint holds a bearer secret and no organization, so the lookup crosses
@@ -781,11 +869,11 @@ export class PostgresOAuthRefreshTokens implements OAuthRefreshTokens {
     const found = await whileAuthenticating(
       this.pool,
       async (client) => {
-        const { rows } = await client.query<{ org_id: string }>(
-          'SELECT org_id FROM oauth_refresh_tokens WHERE token_hash = $1',
+        const { rows } = await client.query<{ org_id: string; consent_id: string }>(
+          'SELECT org_id, consent_id FROM oauth_refresh_tokens WHERE token_hash = $1',
           [hashCode(token)],
         )
-        return rows[0]?.org_id
+        return rows[0]
       },
       this.role === undefined ? {} : { role: this.role },
     )
@@ -793,8 +881,17 @@ export class PostgresOAuthRefreshTokens implements OAuthRefreshTokens {
 
     return withOrg(
       this.pool,
-      found,
+      found.org_id,
       async (client) => {
+        // The connection's row first, and held until the successor is written.
+        // Every exchange and replay of this connection's tokens takes it, so a
+        // replay's `DELETE` of the family cannot run between another request's
+        // spend and its insert and miss the new token. Before the token row,
+        // which is the order ending a connection takes them in.
+        await client.query(
+          'SELECT 1 FROM oauth_consents WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE',
+          [found.org_id, found.consent_id],
+        )
         const { rows } = await client.query<{
           id: string
           consent_id: string
@@ -846,7 +943,7 @@ export class PostgresOAuthRefreshTokens implements OAuthRefreshTokens {
           // only safe answer is that neither continues. Same rule as the
           // sign-in family, and it is the reason a family id exists at all.
           await client.query('DELETE FROM oauth_refresh_tokens WHERE org_id = $1 AND family_id = $2', [
-            found,
+            found.org_id,
             row.family_id,
           ])
           return undefined
@@ -876,10 +973,14 @@ export class PostgresOAuthRefreshTokens implements OAuthRefreshTokens {
         if (spent.length === 0) return undefined
 
         await client.query('UPDATE oauth_consents SET last_refreshed_at = now() WHERE org_id = $1 AND id = $2', [
-          found,
+          found.org_id,
           row.consent_id,
         ])
-        const base = { orgId: found, consentId: row.consent_id, family: row.family_id }
+        // In this transaction, so the spend and its successor commit together.
+        await insertRefreshToken(
+          client, found.org_id, row.consent_id, successor.token, row.family_id, successor.expiresAt,
+        )
+        const base = { orgId: found.org_id, consentId: row.consent_id, family: row.family_id }
         return row.acts_as === 'user'
           ? { ...base, subject: { actsAs: 'user', userId: row.approved_by }, surface: row.surface }
           : { ...base, subject: { actsAs: 'service_account', serviceAccountId: row.service_account_id as string } }

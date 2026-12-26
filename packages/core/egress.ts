@@ -139,6 +139,7 @@ const NON_GLOBAL_V4 = (() => {
     ['10.0.0.0', 8], // private
     ['100.64.0.0', 10], // carrier-grade NAT
     ['127.0.0.0', 8], // loopback
+    ['168.63.129.16', 32], // Azure's platform endpoint: public numbers, inside only
     ['169.254.0.0', 16], // link-local — the metadata endpoint
     ['172.16.0.0', 12], // private
     ['192.0.0.0', 24], // IETF protocol assignments
@@ -160,6 +161,7 @@ const NON_GLOBAL_V6 = (() => {
   const v6: readonly [string, number][] = [
     ['::', 96], // unspecified, loopback, and IPv4-compatible (decoded above)
     ['::ffff:0:0', 96], // IPv4-mapped (decoded above; here if decoding is ever skipped)
+    ['::ffff:0:0:0', 96], // IPv4-translated, which a stateless translator delivers to the embedded address
     ['64:ff9b:1::', 48], // local-use NAT64
     ['100::', 64], // discard-only
     ['2001::', 23], // IETF protocol assignments, Teredo among them
@@ -219,6 +221,44 @@ function embeddedV4(w: readonly number[]): string | undefined {
   return undefined
 }
 
+/** How long a tenant's hostname is given to resolve. */
+export const RESOLVE_TIMEOUT_MS = 5000
+/**
+ * How many may be resolving at once. `dns.lookup` holds one of libuv's four
+ * threads until the resolver answers, and sign-in's scrypt waits for the same
+ * four, so a name served slowly on purpose must not be able to take them all.
+ */
+export const MAX_RESOLVING = 2
+let resolving = 0
+
+/** `undefined` when too many are already in flight; rejects past the deadline. */
+async function resolveBounded(
+  resolver: AddressResolver,
+  host: string,
+  timeoutMs: number,
+): Promise<readonly { address: string }[] | undefined> {
+  if (resolving >= MAX_RESOLVING) return undefined
+  resolving += 1
+  // Released when the lookup itself settles: a deadline does not free the
+  // thread it is running on.
+  const lookup = Promise.resolve()
+    .then(() => resolver(host))
+    .finally(() => {
+      resolving -= 1
+    })
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      lookup,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timed out')), timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * The verdict on a tenant-supplied embedder endpoint.
  *
@@ -240,6 +280,7 @@ export async function admitEmbeddingEndpoint(
   endpoint: string,
   allowedOrigins: readonly string[],
   resolver: AddressResolver = defaultResolver,
+  timeoutMs: number = RESOLVE_TIMEOUT_MS,
 ): Promise<EndpointVerdict> {
   let url: URL
   try {
@@ -278,11 +319,14 @@ export async function admitEmbeddingEndpoint(
     return { refused: refusalFor(true) }
   }
 
-  let addresses: readonly { address: string }[]
+  let addresses: readonly { address: string }[] | undefined
   try {
-    addresses = await resolver(host)
+    addresses = await resolveBounded(resolver, host, timeoutMs)
   } catch {
     return { refused: "'endpoint' does not resolve." }
+  }
+  if (addresses === undefined) {
+    return { refused: "Too many endpoints are being checked right now. Try again shortly." }
   }
   if (addresses.length === 0) return { refused: "'endpoint' does not resolve." }
   if (!addresses.every((a) => isGlobalAddress(a.address))) {

@@ -51,6 +51,8 @@ let sawProof: SecondFactorProof | undefined
 let verifyReturns = true
 
 const factors = {
+  // No factor yet, so adding the first one asks for no proof.
+  required: async () => false,
   available: true,
   kinds: ['webauthn'] as const,
   list: async () => [],

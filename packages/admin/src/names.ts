@@ -81,7 +81,7 @@ export async function directory(): Promise<Directory> {
     // the organization's; anybody else is refused, and that kind is simply
     // left unnamed.
     client().connections.list().then(({ items }) => {
-      for (const c of items) found.set(c.id, c.surface === 'admin' ? `${c.clientName} (administrative)` : c.clientName)
+      for (const c of items) found.set(c.id, c.surface === 'admin' ? `${applicationName(c)} (administrative)` : applicationName(c))
     }),
     client().workspaces.list().then((rows: readonly Workspace[]) => {
       for (const w of rows) found.set(w.id, w.slug)
@@ -92,6 +92,26 @@ export async function directory(): Promise<Directory> {
 
 export async function names(): Promise<Names> {
   return (await directory()).names
+}
+
+/**
+ * The host that serves a metadata-document client's description, which is the
+ * one thing about it the client did not merely say. A registered client's id is
+ * a random string and has none.
+ */
+export function clientHost(clientId: string): string | undefined {
+  if (!clientId.startsWith('https://')) return undefined
+  try {
+    return new URL(clientId).host
+  } catch {
+    return undefined
+  }
+}
+
+/** A connected application as these screens name it. */
+export function applicationName(c: { readonly clientId: string; readonly clientName: string }): string {
+  const host = clientHost(c.clientId)
+  return host === undefined ? c.clientName : `${c.clientName} (${host})`
 }
 
 /**
