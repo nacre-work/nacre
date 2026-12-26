@@ -59,6 +59,10 @@ jobs:
   # only starts when there is something to publish.
   decide:
     name: decide
+    # A dispatch can name any ref. Everything below waits on this job, so a
+    # branch publishes nothing. This line is in the file a branch can edit; what
+    # holds against that is the `release` environment on the two publishing jobs.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.plan.outputs.version }}
@@ -79,6 +83,9 @@ jobs:
   npm:
     name: publish ${{ needs.decide.outputs.version }}
     needs: decide
+    # Restricted to `main` in the repository's settings, and named by each npm
+    # trusted publisher. See docs/releasing.md.
+    environment: release
     if: needs.decide.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -470,6 +477,7 @@ jobs:
   containers:
     name: containers ${{ needs.decide.outputs.version }}
     needs: [decide, npm]
+    environment: release
     # Asked of ghcr rather than inherited from the npm answer, on the same
     # argument as the tag job above: these are what `appVersion` names, and a
     # version that reached the registry with no image behind it is a

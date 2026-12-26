@@ -63,8 +63,15 @@ jobs:
       # The signature list is read from the **base** either way, so a pull
       # request still cannot sign itself. A dispatch names the base explicitly
       # and the head is whatever ref it ran on.
+      # The checker is the base branch's, not the one under test. This file
+      # itself still comes from the pull request: only a ruleset's required
+      # workflow closes that, and a diff touching `.github/` is what a reviewer
+      # has to read.
       - name: Everyone who wrote this has signed
+        env:
+          BASE: origin/${{ github.base_ref || inputs.base }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          node .github/scripts/check-cla.mjs \
-            "origin/${{ github.base_ref || inputs.base }}" \
-            "${{ github.event.pull_request.head.sha || github.sha }}"
+          git show "$BASE:.github/scripts/check-cla.mjs" > "$RUNNER_TEMP/check-cla.mjs"
+          node "$RUNNER_TEMP/check-cla.mjs" "$BASE" "$HEAD_SHA"

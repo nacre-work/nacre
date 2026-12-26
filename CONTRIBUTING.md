@@ -80,9 +80,11 @@ with this in the body:
 > I have read the Nacre Contributor License Agreement version 1.0 and I agree to
 > it for my present and future Contributions to Nacre.
 
-List every address you commit from. The `cla` job compares commit metadata, not
-GitHub accounts, so an unlisted address reads as an unsigned contributor — which
-is the point: the commit is what carries the copyright.
+List every address you commit from. The `cla` job compares commit metadata, so
+an unlisted address reads as an unsigned contributor — which is the point: the
+commit is what carries the copyright. It also requires the account that opened
+the pull request to be on the list, by the `github` field of your entry, because
+a commit's address is whatever was typed.
 
 A pull request touching only that file skips the `cla` job, because otherwise
 signing would be blocked by the check it exists to satisfy. That is safe: the

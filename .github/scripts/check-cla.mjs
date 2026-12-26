@@ -32,6 +32,11 @@
  * account can carry commits written by several people, and `Co-authored-by`
  * makes that ordinary rather than exotic.
  *
+ * A commit's emails are whatever its author typed, and the ones on the list are
+ * public. So the account that opened the pull request (`PR_AUTHOR`, which
+ * GitHub vouches for) has to be on the list as well, and an empty address is
+ * unknown rather than skipped.
+ *
  * Consequence worth stating: a signer who commits from an address they did not
  * list will fail this check. That is deliberate. The fix is one line in their
  * entry, and the alternative — matching on name, or on the pull request author
@@ -140,6 +145,10 @@ function main() {
   }
 
   const known = new Map()
+  const logins = new Set()
+  const rememberLogin = (login) => {
+    if (typeof login === 'string' && login !== '') logins.add(login.toLowerCase())
+  }
   const remember = (email, who) => {
     if (typeof email === 'string' && email.trim() !== '') {
       known.set(email.trim().toLowerCase(), who)
@@ -147,15 +156,18 @@ function main() {
   }
 
   for (const owner of list.owners ?? []) {
+    rememberLogin(owner.github)
     for (const email of owner.emails ?? []) remember(email, `${owner.name} (owner)`)
   }
   for (const machine of list.machines ?? []) {
+    rememberLogin(machine.github)
     remember(machine.email, `${machine.email} (machine)`)
   }
   for (const signer of list.signatures ?? []) {
     // A signature against an older version of the agreement is not a signature
     // against this one. Saying so beats silently accepting it.
     const stale = signer.version !== list.claVersion
+    if (!stale) rememberLogin(signer.github)
     for (const email of signer.emails ?? []) {
       if (!stale) remember(email, `${signer.name} (signed v${signer.version})`)
     }
@@ -168,12 +180,25 @@ function main() {
 
   // Author and committer both. A commit applied by someone else still carries
   // its author's copyright, and a committer who rewrote it carries their own.
-  const identities = git('log', '--format=%ae%n%ce', `${base}..${head}`)
-    .split('\n')
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean)
+  // NUL-terminated, so an empty address is a field and not a blank line.
+  const identities = git('log', '--format=%ae%x00%ce%x00', `${base}..${head}`)
+    .split('\0')
+    .slice(0, -1)
+    .map((e) => e.trim().toLowerCase() || '(empty)')
 
   const unknown = [...new Set(identities)].filter((email) => !known.has(email))
+
+  const author = process.env.PR_AUTHOR ?? ''
+  if (author !== '' && !logins.has(author.toLowerCase())) {
+    summarise([
+      '## CLA — not signed',
+      '',
+      `\`${author}\`, who opened this pull request, is not on the signature list. Commit`,
+      'addresses are not enough on their own: anybody can write anybody’s.',
+      `Sign by adding yourself, with your GitHub login, to \`${SIGNATURES_PATH}\`.`,
+    ])
+    process.exit(1)
+  }
 
   if (unknown.length === 0) {
     const who = [...new Set(identities.map((e) => known.get(e)))].sort()
