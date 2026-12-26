@@ -36,6 +36,7 @@ let enrolled: string[] = []
 let removed = 0
 
 const factors = {
+  required: async () => false,
   get available() {
     return true
   },

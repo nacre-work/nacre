@@ -3634,6 +3634,9 @@ async function redeemTicket(
     send(res, problem.status, problem.toJSON(), requestId)
     return
   }
+  // This route returns before the request path attributes a connection, so a
+  // document sent through an application's ticket was journalled without it.
+  if (acting.delegation !== undefined) setAuditClient(connectionClient(acting.delegation.id))
 
   // The ticket is spent whatever happens below. A refusal is the caller's to
   // read and a fresh ticket is one request away; a ticket that survived its
@@ -3718,8 +3721,10 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
   // that route off the public origin, so a backslash anywhere in the raw
   // request-target is refused here, before any pathname this process
   // derives can disagree with what an edge in front of it saw.
-  if ((req.url ?? '').includes('\\')) {
-    const problem = badRequest(req.url ?? '/', requestId, 'The request path may not contain a backslash.')
+  // `//v1/metrics` is the same case in another spelling: an edge that merges
+  // slashes matches `/v1/`, and `URL` reads `v1` as a host and routes `/metrics`.
+  if ((req.url ?? '').includes('\\') || (req.url ?? '').startsWith('//')) {
+    const problem = badRequest(req.url ?? '/', requestId, 'The request path may not contain a backslash or begin with two slashes.')
     send(res, problem.status, problem.toJSON(), requestId)
     return
   }
@@ -4392,7 +4397,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
           : (await options.users.isShared(who.orgId, who.userId))
             ? undefined
             : who
-      if (enrolling !== undefined) {
+      // And only for an account that has no factor. A mandate to enrol is for
+      // somebody without one; a password change reaches it without proving the
+      // factor an account already holds, which would let a stolen session add
+      // its own beside it.
+      if (
+        enrolling !== undefined &&
+        !(await options.secondFactors.required(enrolling.orgId, enrolling.userId))
+      ) {
         const who = enrolling
         const login = options.login
         const factors = options.secondFactors
@@ -4486,23 +4498,6 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
     return
   }
 
-  // T2. Before routing, before validation: a request that names an organization
-  // is not a malformed request, it is an attempt to act as another tenant.
-  const override = rejectTenantOverride(body, url.searchParams, req.headers, instance, requestId)
-  if (override !== undefined) {
-    await options.audit.write({
-      orgId: auth.orgId,
-      actor: `${auth.principal.type}:${auth.principal.id}`,
-      action: 'tenant_override_attempt',
-      result: 'deny',
-      target: { path: instance },
-      detail: {},
-      requestId,
-    })
-    send(res, override.status, override.toJSON(), requestId)
-    return
-  }
-
   // Rate limiting, after the token is verified and before any work is done.
   //
   // After verification because every limit is counted against something the
@@ -4551,6 +4546,24 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
       send(res, problem.status, problem.toJSON(), requestId, rateHeaders)
       return
     }
+  }
+
+  // T2. Before routing, before validation — and after the limit, or each refused
+  // request writes a journal row that nothing bounds: a request that names an organization
+  // is not a malformed request, it is an attempt to act as another tenant.
+  const override = rejectTenantOverride(body, url.searchParams, req.headers, instance, requestId)
+  if (override !== undefined) {
+    await options.audit.write({
+      orgId: auth.orgId,
+      actor: `${auth.principal.type}:${auth.principal.id}`,
+      action: 'tenant_override_attempt',
+      result: 'deny',
+      target: { path: instance },
+      detail: {},
+      requestId,
+    })
+    send(res, override.status, override.toJSON(), requestId)
+    return
   }
 
   // Idempotency-Key, for the unsafe methods that are not already idempotent.
@@ -5224,6 +5237,24 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
         )
         send(res, problem.status, problem.toJSON(), requestId)
         return
+      }
+
+      // A guess at the current password is a sign-in attempt by another name,
+      // and spends the same scrypt.
+      if (options.limits !== undefined && options.limitPolicies?.login !== undefined) {
+        const decision = await options.limits.check(`password:${auth.principal.id}`, 'login')
+        if (!decision.allowed) {
+          const problem = new Problem({
+            type: 'https://nacre.work/errors/rate-limited',
+            title: 'Too many requests',
+            status: 429,
+            detail: `Too many password changes. Try again in ${decision.reset} seconds.`,
+            instance,
+            requestId,
+          })
+          send(res, problem.status, problem.toJSON(), requestId, limitHeaders(decision, options.limitPolicies.login, 'login'))
+          return
+        }
       }
 
       const outcome = await options.login.changePassword(
@@ -7336,6 +7367,32 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ApiOpt
     const passwordMatch = pathMatch(/^\/v1\/users\/([^/]+)\/password$/, instance)
     if (req.method === 'POST' && passwordMatch && options.users !== undefined) {
       const id = passwordMatch[1] as string
+      // An application acting for somebody may not take their account: the
+      // password this returns signs in with no ceiling and outlives the
+      // connection. Changing your own is `POST /v1/me/password`, which a
+      // delegation does not have either.
+      if (auth.delegation !== undefined && canonicalId(id) === canonicalId(auth.principal.id)) {
+        await options.audit.write({
+          orgId: auth.orgId,
+          actor: `${auth.principal.type}:${auth.principal.id}`,
+          action: 'reset_password',
+          result: 'deny',
+          target: { user_id: id },
+          detail: { reason: 'own password through a delegation' },
+          requestId,
+        })
+        const problem = new Problem({
+          type: 'https://nacre.work/errors/forbidden',
+          title: 'Forbidden',
+          status: 403,
+          detail: 'A connected application cannot reset the password of the person it acts for.',
+          instance,
+          requestId,
+        })
+        send(res, problem.status, problem.toJSON(), requestId)
+        return
+      }
+
       const reset = await options.users.resetPassword(auth, id)
       const refused = typeof reset === 'string' ? reset : undefined
 
