@@ -55,6 +55,8 @@ describe('isGlobalAddress', () => {
       '2001:db8::1', // documentation
       '64:ff9b::a9fe:a9fe', // NAT64 mapping of 169.254.169.254 — the metadata endpoint
       '64:ff9b::a00:1', // NAT64 mapping of 10.0.0.1
+      '168.63.129.16', // Azure's platform endpoint
+      '64:ff9b::a83f:8110', // and the same through NAT64
       // The first version matched only the dotted mapped spelling; these are
       // the same metadata address written the other ways.
       '::ffff:a9fe:a9fe', // IPv4-mapped, hex
