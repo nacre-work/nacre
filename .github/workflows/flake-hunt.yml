@@ -100,4 +100,8 @@ jobs:
       - run: pnpm build
       - run: pnpm migrate
       - name: the same suite, over and over
-        run: node scripts/flake-hunt.mjs --runs ${{ inputs.runs || '10' }}
+        # Through the environment: an input written into the script is read by
+        # the shell as part of it.
+        env:
+          RUNS: ${{ inputs.runs || '10' }}
+        run: node scripts/flake-hunt.mjs --runs "$RUNS"
